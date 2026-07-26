@@ -42,9 +42,21 @@ Run with default python intepreter of Isaacsim. Or
 ```
 
 2. Run standalone to start simulation
+- Before run the simulation, activate ROS bridge in terminal
+```bash
+export isaac_sim_package_path=$HOME/isaacsim
+
+export ROS_DISTRO=humble
+
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+
+export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$isaac_sim_package_path/exts/isaacsim.ros2.core/humble/lib
+```
+- Then run simulation using isaacsim python
 ```bash 
 ~/isaacsim/python.sh scripts/run_simulation_sync.py
 ```
+
 If want to run simulation match wall-clock real time
 ```bash
 ~/isaacsim/python.sh scripts/run_simulation_sync.py \
@@ -53,6 +65,32 @@ If want to run simulation match wall-clock real time
 --/app/runLoops/main/manualModeEnabled=true
 ```
 
+## Export URDF model
+
+1. Export urdf from usda 
+```bash
+~/isaacsim/python.sh env/export_urdf.py
+```
+
+2. Test urdf
+
+Source ``source /opt/ros/humble/setup.bash`` in all terminal
+
+- Terminal 1
+```
+ros2 run robot_state_publisher robot_state_publisher \
+  /home/hier-tony/Projects/dual_manipulation_isaac_sim/env/urdf/two_franka_table.urdf
+```
+
+- Terminal 2
+```
+ros2 run joint_state_publisher_gui joint_state_publisher_gui
+```
+
+- Terminal 3
+```
+rviz2
+```
 
 ## Notes
 

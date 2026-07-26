@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 
-RAW_JOINT_STATES_TOPIC = "/joint_states/raw"
+RAW_JOINT_STATES_TOPIC = "/joint_states"
 LEFT_JOINT_STATES_TOPIC = "/joint_states/left"
 RIGHT_JOINT_STATES_TOPIC = "/joint_states/right"
 SLIDER_JOINT_STATES_TOPIC = "/joint_states/slider"
@@ -421,7 +421,7 @@ def main() -> int:
         world.reset()
 
         _build_ros2_interface()
-        joint_state_splitter = JointStateSplitter()
+        # joint_state_splitter = JointStateSplitter()
 
         for _ in range(10):
             simulation_app.update()
@@ -434,13 +434,13 @@ def main() -> int:
         timeline.play()
 
         while simulation_app.is_running():
-            frame_start = time.perf_counter()
+            # frame_start = time.perf_counter()
             world.step(render=True)
-            joint_state_splitter.spin_once()
-            elapsed = time.perf_counter() - frame_start
-            sleep_time = target_frame_dt - elapsed
-            if sleep_time > 0:
-                time.sleep(sleep_time)
+            # joint_state_splitter.spin_once()
+            # elapsed = time.perf_counter() - frame_start
+            # sleep_time = target_frame_dt - elapsed
+            # if sleep_time > 0:
+            #     time.sleep(sleep_time)
     finally:
         if joint_state_splitter is not None:
             joint_state_splitter.close()

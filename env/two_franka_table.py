@@ -96,6 +96,40 @@ def remove_nested_articulation_root(stage: Usd.Stage, franka_path: str) -> None:
                 prim.RemoveAPI(UsdPhysics.ArticulationRootAPI)
 
 
+def set_isaac_name_override(prim: Usd.Prim, override_name: str) -> None:
+    attr = prim.GetAttribute("isaac:nameOverride")
+    if not attr:
+        attr = prim.CreateAttribute("isaac:nameOverride", Sdf.ValueTypeNames.String)
+    attr.Set(override_name)
+
+
+def namespace_franka_robot_schema(stage: Usd.Stage, franka_path: str, prefix: str) -> None:
+    """Give each referenced Franka unique Isaac link/joint names.
+
+    The referenced asset keeps prim paths like ``.../FrankaLeft/panda_link0``.
+    Isaac's URDF exporter reads ``isaac:nameOverride`` first, so the exported
+    URDF receives unique names such as ``left_panda_link0`` without physically
+    renaming referenced prims.
+    """
+    for prim in stage.Traverse():
+        path = str(prim.GetPath())
+        if path != franka_path and not path.startswith(franka_path + "/"):
+            continue
+
+        prim_name = prim.GetName()
+        if not prim_name.startswith("panda_"):
+            continue
+
+        if prim.HasAPI(UsdPhysics.RigidBodyAPI):
+            prim.AddAppliedSchema("IsaacLinkAPI")
+            set_isaac_name_override(prim, f"{prefix}_{prim_name}")
+            continue
+
+        if UsdPhysics.Joint(prim):
+            prim.AddAppliedSchema("IsaacJointAPI")
+            set_isaac_name_override(prim, f"{prefix}_{prim_name}")
+
+
 # -----------------------------------------------------------------------------
 # Stage creation
 # -----------------------------------------------------------------------------
@@ -221,6 +255,8 @@ def build_stage(output_path: str = OUTPUT_USDA) -> Usd.Stage:
     remove_nested_articulation_root(stage, RIGHT_FRANKA)
     disable_root_joint(stage, LEFT_FRANKA)
     disable_root_joint(stage, RIGHT_FRANKA)
+    namespace_franka_robot_schema(stage, LEFT_FRANKA, "left")
+    namespace_franka_robot_schema(stage, RIGHT_FRANKA, "right")
 
     # Hand-eye camera
     make_camera(

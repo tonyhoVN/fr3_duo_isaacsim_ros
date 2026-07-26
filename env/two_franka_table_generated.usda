@@ -226,8 +226,26 @@ def Xform "World"
                 bool physics:jointEnabled = 0
             }
 
-            over "panda_hand"
+            over "panda_hand" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
             {
+                string isaac:nameOverride = "left_panda_hand"
+
+                over "panda_finger_joint1" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "left_panda_finger_joint1"
+                }
+
+                over "panda_finger_joint2" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "left_panda_finger_joint2"
+                }
+
                 def Xform "HandEyeCameraLeft"
                 {
                     float3 xformOp:rotateXYZ = (0, 180, -90)
@@ -245,6 +263,132 @@ def Xform "World"
                         float verticalAperture = 15.71625
                         token visibility = "invisible"
                     }
+                }
+            }
+
+            over "panda_rightfinger" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "left_panda_rightfinger"
+            }
+
+            over "panda_leftfinger" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "left_panda_leftfinger"
+            }
+
+            over "panda_link0" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "left_panda_link0"
+
+                over "panda_joint1" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "left_panda_joint1"
+                }
+            }
+
+            over "panda_link1" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "left_panda_link1"
+
+                over "panda_joint2" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "left_panda_joint2"
+                }
+            }
+
+            over "panda_link2" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "left_panda_link2"
+
+                over "panda_joint3" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "left_panda_joint3"
+                }
+            }
+
+            over "panda_link3" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "left_panda_link3"
+
+                over "panda_joint4" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "left_panda_joint4"
+                }
+            }
+
+            over "panda_link4" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "left_panda_link4"
+
+                over "panda_joint5" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "left_panda_joint5"
+                }
+            }
+
+            over "panda_link5" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "left_panda_link5"
+
+                over "panda_joint6" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "left_panda_joint6"
+                }
+            }
+
+            over "panda_link6" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "left_panda_link6"
+
+                over "panda_joint7" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "left_panda_joint7"
+                }
+            }
+
+            over "panda_link7" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "left_panda_link7"
+
+                over "panda_hand_joint" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "left_panda_hand_joint"
                 }
             }
 
@@ -271,8 +415,26 @@ def Xform "World"
                 bool physics:jointEnabled = 0
             }
 
-            over "panda_hand"
+            over "panda_hand" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
             {
+                string isaac:nameOverride = "right_panda_hand"
+
+                over "panda_finger_joint1" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "right_panda_finger_joint1"
+                }
+
+                over "panda_finger_joint2" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "right_panda_finger_joint2"
+                }
+
                 def Xform "HandEyeCameraRight"
                 {
                     float3 xformOp:rotateXYZ = (0, 180, -90)
@@ -290,6 +452,132 @@ def Xform "World"
                         float verticalAperture = 15.71625
                         token visibility = "invisible"
                     }
+                }
+            }
+
+            over "panda_rightfinger" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "right_panda_rightfinger"
+            }
+
+            over "panda_leftfinger" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "right_panda_leftfinger"
+            }
+
+            over "panda_link0" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "right_panda_link0"
+
+                over "panda_joint1" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "right_panda_joint1"
+                }
+            }
+
+            over "panda_link1" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "right_panda_link1"
+
+                over "panda_joint2" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "right_panda_joint2"
+                }
+            }
+
+            over "panda_link2" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "right_panda_link2"
+
+                over "panda_joint3" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "right_panda_joint3"
+                }
+            }
+
+            over "panda_link3" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "right_panda_link3"
+
+                over "panda_joint4" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "right_panda_joint4"
+                }
+            }
+
+            over "panda_link4" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "right_panda_link4"
+
+                over "panda_joint5" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "right_panda_joint5"
+                }
+            }
+
+            over "panda_link5" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "right_panda_link5"
+
+                over "panda_joint6" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "right_panda_joint6"
+                }
+            }
+
+            over "panda_link6" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "right_panda_link6"
+
+                over "panda_joint7" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "right_panda_joint7"
+                }
+            }
+
+            over "panda_link7" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                string isaac:nameOverride = "right_panda_link7"
+
+                over "panda_hand_joint" (
+                    prepend apiSchemas = ["IsaacJointAPI"]
+                )
+                {
+                    custom string isaac:nameOverride = "right_panda_hand_joint"
                 }
             }
 
