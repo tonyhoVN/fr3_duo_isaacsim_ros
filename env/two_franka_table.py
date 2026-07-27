@@ -103,6 +103,33 @@ def set_isaac_name_override(prim: Usd.Prim, override_name: str) -> None:
     attr.Set(override_name)
 
 
+def set_urdf_joint_limits(prim: Usd.Prim, *, effort: float, velocity: float) -> None:
+    effort_attr = prim.GetAttribute("urdf:limit:effort")
+    if not effort_attr:
+        effort_attr = prim.CreateAttribute("urdf:limit:effort", Sdf.ValueTypeNames.Double)
+    effort_attr.Set(effort)
+
+    velocity_attr = prim.GetAttribute("urdf:limit:velocity")
+    if not velocity_attr:
+        velocity_attr = prim.CreateAttribute("urdf:limit:velocity", Sdf.ValueTypeNames.Double)
+    velocity_attr.Set(velocity)
+
+
+def set_inertial_properties(
+    prim: Usd.Prim,
+    *,
+    mass: float,
+    diagonal_inertia: tuple[float, float, float],
+    center_of_mass: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    principal_axes: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
+) -> None:
+    mass_api = UsdPhysics.MassAPI.Apply(prim)
+    mass_api.CreateMassAttr(mass)
+    mass_api.CreateCenterOfMassAttr(Gf.Vec3f(*center_of_mass))
+    mass_api.CreateDiagonalInertiaAttr(Gf.Vec3f(*diagonal_inertia))
+    mass_api.CreatePrincipalAxesAttr(Gf.Quatf(*principal_axes))
+
+
 def namespace_franka_robot_schema(stage: Usd.Stage, franka_path: str, prefix: str) -> None:
     """Give each referenced Franka unique Isaac link/joint names.
 
@@ -123,11 +150,17 @@ def namespace_franka_robot_schema(stage: Usd.Stage, franka_path: str, prefix: st
         if prim.HasAPI(UsdPhysics.RigidBodyAPI):
             prim.AddAppliedSchema("IsaacLinkAPI")
             set_isaac_name_override(prim, f"{prefix}_{prim_name}")
+            inertial = FRANKA_LINK_INERTIAL_OVERRIDES.get(prim_name)
+            if inertial is not None:
+                set_inertial_properties(prim, **inertial)
             continue
 
         if UsdPhysics.Joint(prim):
             prim.AddAppliedSchema("IsaacJointAPI")
             set_isaac_name_override(prim, f"{prefix}_{prim_name}")
+            limit = FRANKA_URDF_LIMITS.get(prim_name)
+            if limit is not None:
+                set_urdf_joint_limits(prim, **limit)
 
 
 # -----------------------------------------------------------------------------
@@ -188,7 +221,7 @@ def build_stage(output_path: str = OUTPUT_USDA) -> Usd.Stage:
     set_translate(rail_prim, (0.0, 0.0, 1.03))
     set_scale(rail_prim, (0.01, 0.01, 0.01))
     UsdPhysics.RigidBodyAPI.Apply(rail_prim)
-    UsdPhysics.MassAPI.Apply(rail_prim).CreateMassAttr(1.0)
+    set_inertial_properties(rail_prim, **RAIL_LINK_INERTIAL)
     UsdPhysics.ArticulationRootAPI.Apply(rail_prim)
 
     rail_fixed = UsdPhysics.FixedJoint.Define(stage, f"{RAIL_LINK}/RailFixedJoint")
@@ -207,7 +240,7 @@ def build_stage(output_path: str = OUTPUT_USDA) -> Usd.Stage:
     base_prim = base.GetPrim()
     set_scale(base_prim, (0.3, 1.0, 0.05))
     UsdPhysics.RigidBodyAPI.Apply(base_prim)
-    UsdPhysics.MassAPI.Apply(base_prim).CreateMassAttr(5.0)
+    set_inertial_properties(base_prim, **BASE_LINK_INERTIAL)
 
     make_camera(
         stage,
@@ -228,6 +261,7 @@ def build_stage(output_path: str = OUTPUT_USDA) -> Usd.Stage:
     slider.CreateLocalRot1Attr(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
     slider.CreateLowerLimitAttr(-0.5)
     slider.CreateUpperLimitAttr(0.5)
+    set_urdf_joint_limits(slider.GetPrim(), **SLIDER_URDF_LIMIT)
 
     drive = UsdPhysics.DriveAPI.Apply(slider.GetPrim(), "linear")
     drive.CreateTypeAttr("force")
@@ -244,11 +278,11 @@ def build_stage(output_path: str = OUTPUT_USDA) -> Usd.Stage:
 
     # Frankas dual arms
     left = add_reference(stage, LEFT_FRANKA, FRANKA_USD)
-    set_translate(left, (0.0, -0.3, 1.055))
+    set_translate(left, (0.0, 0.3, 1.055))
     set_rotate_xyz(left, (0.0, 0.0, 0.0))
 
     right = add_reference(stage, RIGHT_FRANKA, FRANKA_USD)
-    set_translate(right, (0.0, 0.3, 1.055))
+    set_translate(right, (0.0, -0.3, 1.055))
     set_rotate_xyz(right, (0.0, 0.0, 0.0))
 
     remove_nested_articulation_root(stage, LEFT_FRANKA)
@@ -277,17 +311,16 @@ def build_stage(output_path: str = OUTPUT_USDA) -> Usd.Stage:
     left_mount = UsdPhysics.FixedJoint.Define(stage, f"{LEFT_FRANKA}/LeftArmMount")
     left_mount.CreateBody0Rel().SetTargets([Sdf.Path(BASE_LINK)])
     left_mount.CreateBody1Rel().SetTargets([Sdf.Path(f"{LEFT_FRANKA}/panda_link0")])
-    left_mount.CreateLocalPos0Attr(Gf.Vec3f(0.0, -0.3, 0.0))
+    left_mount.CreateLocalPos0Attr(Gf.Vec3f(0.0, 0.3, 0.0))
     left_mount.CreateLocalPos1Attr(Gf.Vec3f(0.0, 0.0, -0.025))
 
     right_mount = UsdPhysics.FixedJoint.Define(stage, f"{RIGHT_FRANKA}/RightArmMount")
     right_mount.CreateBody0Rel().SetTargets([Sdf.Path(BASE_LINK)])
     right_mount.CreateBody1Rel().SetTargets([Sdf.Path(f"{RIGHT_FRANKA}/panda_link0")])
-    right_mount.CreateLocalPos0Attr(Gf.Vec3f(0.0, 0.3, 0.0))
+    right_mount.CreateLocalPos0Attr(Gf.Vec3f(0.0, -0.3, 0.0))
     right_mount.CreateLocalPos1Attr(Gf.Vec3f(0.0, 0.0, -0.025))
 
     # Save the generated layer.
-    print(output_path)
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
     stage.GetRootLayer().Export(str(output))
@@ -299,7 +332,6 @@ def build_stage(output_path: str = OUTPUT_USDA) -> Usd.Stage:
 if __name__ == "__main__":
     current_dir = Path(__file__).resolve().parent
     output_path = current_dir / "two_franka_table_generated.usda"
-    print(str(output_path))
     build_stage(str(output_path))
 
 simulation_app.close()

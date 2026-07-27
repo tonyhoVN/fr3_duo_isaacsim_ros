@@ -76,10 +76,19 @@ def _create_simulation_app(headless: bool):
 
 def _enable_ros2_bridge(simulation_app) -> None:
     import isaacsim.core.experimental.utils.app as app_utils
+    import carb
 
+    carb.settings.get_settings().set("/app/omni.graph.scriptnode/enable_opt_in", False)
+    app_utils.enable_extension("omni.graph.scriptnode")
     app_utils.enable_extension("isaacsim.ros2.bridge")
     simulation_app.update()
 
+def _enable_graph_ui(simulation_app):
+    import isaacsim.core.experimental.utils.app as app_utils
+    app_utils.enable_extension("omni.graph.window.action")
+    app_utils.enable_extension("omni.graph.window.generic")
+    app_utils.enable_extension("omni.graph.ui")
+    simulation_app.update()
 
 def _wait_for_stage_load(simulation_app) -> None:
     from isaacsim.core.utils.stage import is_stage_loading
@@ -136,48 +145,6 @@ def _create_camera_graph(graph_path: str, camera_prim_path: str, topic_prefix: s
         print(e)
 
 
-def _create_control_graph(graph_path: str, articulation_path: str, joint_state_topic: str, command_topic: str) -> None:
-    import omni.graph.core as og
-    import usdrt.Sdf
-
-    og.Controller.edit(
-        {"graph_path": graph_path, "evaluator_name": "execution"},
-        {
-            og.Controller.Keys.CREATE_NODES: [
-                ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
-                ("ReadSimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
-                ("Context", "isaacsim.ros2.bridge.ROS2Context"),
-                ("PublishJointState", "isaacsim.ros2.bridge.ROS2PublishJointState"),
-                ("SubscribeJointState", "isaacsim.ros2.bridge.ROS2SubscribeJointState"),
-                ("ArticulationController", "isaacsim.core.nodes.IsaacArticulationController"),
-            ],
-            og.Controller.Keys.SET_VALUES: [
-                ("PublishJointState.inputs:targetPrim", [usdrt.Sdf.Path(articulation_path)]),
-                ("PublishJointState.inputs:topicName", joint_state_topic),
-                ("SubscribeJointState.inputs:topicName", command_topic),
-                ("ArticulationController.inputs:robotPath", articulation_path),
-            ],
-            og.Controller.Keys.CONNECT: [
-                ("OnPlaybackTick.outputs:tick", "PublishJointState.inputs:execIn"),
-                ("OnPlaybackTick.outputs:tick", "SubscribeJointState.inputs:execIn"),
-                ("OnPlaybackTick.outputs:tick", "ArticulationController.inputs:execIn"),
-                ("ReadSimTime.outputs:simulationTime", "PublishJointState.inputs:timeStamp"),
-                ("Context.outputs:context", "PublishJointState.inputs:context"),
-                ("Context.outputs:context", "SubscribeJointState.inputs:context"),
-                ("SubscribeJointState.outputs:jointNames", "ArticulationController.inputs:jointNames"),
-                (
-                    "SubscribeJointState.outputs:positionCommand",
-                    "ArticulationController.inputs:positionCommand",
-                ),
-                (
-                    "SubscribeJointState.outputs:velocityCommand",
-                    "ArticulationController.inputs:velocityCommand",
-                ),
-                ("SubscribeJointState.outputs:effortCommand", "ArticulationController.inputs:effortCommand"),
-            ],
-        },
-    )
-
 def _create_ros_action_graph(articulation_root_path: str) -> None:
     """Create the ROS 2 action graph for joint state communication.
 
@@ -186,6 +153,60 @@ def _create_ros_action_graph(articulation_root_path: str) -> None:
     """
     import omni.graph.core as og
     import usdrt.Sdf
+
+    publish_name_mapper_script = """
+def compute(db):
+    counts = {}
+    mapped_names = []
+    for raw_name in db.inputs.jointNames:
+        name = str(raw_name)
+        if name == "BaseSliderJoint":
+            mapped_names.append(name)
+            continue
+
+        if name.endswith("_0"):
+            mapped_names.append(f"right_{name[:-2]}")
+            continue
+
+        if name.startswith("panda_"):
+            count = counts.get(name, 0)
+            counts[name] = count + 1
+            prefix = "left" if count == 0 else "right"
+            mapped_names.append(f"{prefix}_{name}")
+            continue
+
+        mapped_names.append(name)
+
+    db.outputs.jointNames = mapped_names
+"""
+
+    joint_name_mapper_script = """
+def compute(db):
+    mapping = {
+        "slider": "BaseSliderJoint",
+        "base_slider": "BaseSliderJoint",
+        "BaseSliderJoint": "BaseSliderJoint",
+        "left_panda_joint1": "panda_joint1",
+        "left_panda_joint2": "panda_joint2",
+        "left_panda_joint3": "panda_joint3",
+        "left_panda_joint4": "panda_joint4",
+        "left_panda_joint5": "panda_joint5",
+        "left_panda_joint6": "panda_joint6",
+        "left_panda_joint7": "panda_joint7",
+        "left_panda_finger_joint1": "panda_finger_joint1",
+        "left_panda_finger_joint2": "panda_finger_joint2",
+        "right_panda_joint1": "panda_joint1_0",
+        "right_panda_joint2": "panda_joint2_0",
+        "right_panda_joint3": "panda_joint3_0",
+        "right_panda_joint4": "panda_joint4_0",
+        "right_panda_joint5": "panda_joint5_0",
+        "right_panda_joint6": "panda_joint6_0",
+        "right_panda_joint7": "panda_joint7_0",
+        "right_panda_finger_joint1": "panda_finger_joint1_0",
+        "right_panda_finger_joint2": "panda_finger_joint2_0",
+    }
+    db.outputs.jointNames = [mapping.get(str(name), str(name)) for name in db.inputs.jointNames]
+"""
 
     try:
         og.Controller.edit(
@@ -197,13 +218,23 @@ def _create_ros_action_graph(articulation_root_path: str) -> None:
                     ("ReadJointState", "isaacsim.sensors.physics.IsaacReadJointState"),
                     ("Context", "isaacsim.ros2.bridge.ROS2Context"),
                     ("PublishJointState", "isaacsim.ros2.bridge.ROS2PublishJointState"),
+                    ("PublishNameMapper", "omni.graph.scriptnode.ScriptNode"),
                     ("SubscribeJointState", "isaacsim.ros2.bridge.ROS2SubscribeJointState"),
+                    ("JointNameMapper", "omni.graph.scriptnode.ScriptNode"),
                     ("ArticulationController", "isaacsim.core.nodes.IsaacArticulationController"),
+                ],
+                og.Controller.Keys.CREATE_ATTRIBUTES: [
+                    ("PublishNameMapper.inputs:jointNames", "token[]"),
+                    ("PublishNameMapper.outputs:jointNames", "token[]"),
+                    ("JointNameMapper.inputs:jointNames", "token[]"),
+                    ("JointNameMapper.outputs:jointNames", "token[]"),
                 ],
                 og.Controller.Keys.CONNECT: [
                     ("OnPlaybackTick.outputs:tick", "ReadJointState.inputs:execIn"),
-                    ("ReadJointState.outputs:execOut", "PublishJointState.inputs:execIn"),
-                    ("ReadJointState.outputs:jointNames", "PublishJointState.inputs:jointNames"),
+                    ("ReadJointState.outputs:execOut", "PublishNameMapper.inputs:execIn"),
+                    ("ReadJointState.outputs:jointNames", "PublishNameMapper.inputs:jointNames"),
+                    ("PublishNameMapper.outputs:execOut", "PublishJointState.inputs:execIn"),
+                    ("PublishNameMapper.outputs:jointNames", "PublishJointState.inputs:jointNames"),
                     ("ReadJointState.outputs:jointPositions", "PublishJointState.inputs:jointPositions"),
                     ("ReadJointState.outputs:jointVelocities", "PublishJointState.inputs:jointVelocities"),
                     ("ReadJointState.outputs:jointEfforts", "PublishJointState.inputs:jointEfforts"),
@@ -211,11 +242,13 @@ def _create_ros_action_graph(articulation_root_path: str) -> None:
                     ("ReadJointState.outputs:stageMetersPerUnit", "PublishJointState.inputs:stageMetersPerUnit"),
                     ("ReadJointState.outputs:sensorTime", "PublishJointState.inputs:sensorTime"),
                     ("OnPlaybackTick.outputs:tick", "SubscribeJointState.inputs:execIn"),
-                    ("OnPlaybackTick.outputs:tick", "ArticulationController.inputs:execIn"),
                     ("Context.outputs:context", "PublishJointState.inputs:context"),
                     ("Context.outputs:context", "SubscribeJointState.inputs:context"),
                     ("ReadSimTime.outputs:simulationTime", "PublishJointState.inputs:timeStamp"),
-                    ("SubscribeJointState.outputs:jointNames", "ArticulationController.inputs:jointNames"),
+                    ("SubscribeJointState.outputs:execOut", "JointNameMapper.inputs:execIn"),
+                    ("SubscribeJointState.outputs:jointNames", "JointNameMapper.inputs:jointNames"),
+                    ("JointNameMapper.outputs:execOut", "ArticulationController.inputs:execIn"),
+                    ("JointNameMapper.outputs:jointNames", "ArticulationController.inputs:jointNames"),
                     (
                         "SubscribeJointState.outputs:positionCommand",
                         "ArticulationController.inputs:positionCommand",
@@ -227,8 +260,10 @@ def _create_ros_action_graph(articulation_root_path: str) -> None:
                     ("SubscribeJointState.outputs:effortCommand", "ArticulationController.inputs:effortCommand"),
                 ],
                 og.Controller.Keys.SET_VALUES: [
-                    ("ArticulationController.inputs:robotPath", articulation_root_path),
                     ("ReadJointState.inputs:prim", [usdrt.Sdf.Path(articulation_root_path)]),
+                    ("PublishNameMapper.inputs:script", publish_name_mapper_script),
+                    ("JointNameMapper.inputs:script", joint_name_mapper_script),
+                    ("ArticulationController.inputs:robotPath", articulation_root_path),
                     ("PublishJointState.inputs:topicName", RAW_JOINT_STATES_TOPIC),
                     ("SubscribeJointState.inputs:topicName", "isaac_joint_commands"),
                 ],
@@ -406,8 +441,9 @@ def main() -> int:
         if kit_args:
             print(f"[run_simulation_sync] Passing through Isaac Kit args: {' '.join(kit_args)}")
 
-        _enable_ros2_bridge(simulation_app)
-        print("[run_simulation_sync] ROS 2 bridge enabled")
+        _enable_ros2_bridge(simulation_app) # Enable ROS2 brigde
+        # _enable_graph_ui(simulation_app) # Enable Omni graph ui 
+        # print("[run_simulation_sync] ROS 2 bridge enabled")
 
         from isaacsim.core.api import World
         from isaacsim.core.utils.stage import open_stage
@@ -415,7 +451,7 @@ def main() -> int:
 
         open_stage(usd_path=OUTPUT_USDA)
         _wait_for_stage_load(simulation_app)
-        print(f"[run_simulation_sync] Stage loaded: {OUTPUT_USDA}")
+        # print(f"[run_simulation_sync] Stage loaded: {OUTPUT_USDA}")
 
         world = World(physics_dt=PHYSICS_DT, rendering_dt=RENDER_DT)
         world.reset()
@@ -426,8 +462,6 @@ def main() -> int:
         for _ in range(10):
             simulation_app.update()
 
-        # print("[run_simulation_sync] ROS 2 camera/control graphs created")
-        # print(f"[run_simulation_sync] Simulation running at fixed wall-clock {args.fps:g} FPS")
         target_frame_dt = 1.0 / max(1.0, args.fps)
 
         timeline = omni.timeline.get_timeline_interface()
