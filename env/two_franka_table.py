@@ -214,15 +214,16 @@ def build_stage(output_path: str = OUTPUT_USDA) -> Usd.Stage:
     UsdGeom.Xform.Define(stage, DUAL_ARM)
 
     # Rail
-    rail = UsdGeom.Cube.Define(stage, RAIL_LINK)
-    rail.CreateSizeAttr(1.0)
-    rail.GetVisibilityAttr().Set(UsdGeom.Tokens.invisible)
-    rail_prim = rail.GetPrim()
+    rail_prim = UsdGeom.Xform.Define(stage, RAIL_LINK).GetPrim()
     set_translate(rail_prim, (0.0, 0.0, 1.03))
-    set_scale(rail_prim, (0.01, 0.01, 0.01))
     UsdPhysics.RigidBodyAPI.Apply(rail_prim)
     set_inertial_properties(rail_prim, **RAIL_LINK_INERTIAL)
     UsdPhysics.ArticulationRootAPI.Apply(rail_prim)
+
+    rail_geom = UsdGeom.Cube.Define(stage, f"{RAIL_LINK}/RailGeometry")
+    rail_geom.CreateSizeAttr(1.0)
+    # rail_geom.GetVisibilityAttr().Set(UsdGeom.Tokens.invisible)
+    set_scale(rail_geom.GetPrim(), (0.015, 1.0, 0.015))
 
     rail_fixed = UsdPhysics.FixedJoint.Define(stage, f"{RAIL_LINK}/RailFixedJoint")
     rail_fixed.CreateBody1Rel().SetTargets([Sdf.Path(RAIL_LINK)])
@@ -235,12 +236,13 @@ def build_stage(output_path: str = OUTPUT_USDA) -> Usd.Stage:
     base_system = UsdGeom.Xform.Define(stage, BASE_SYSTEM).GetPrim()
     set_translate(base_system, (0.0, 0.0, 1.03))
 
-    base = UsdGeom.Cube.Define(stage, BASE_LINK)
-    base.CreateSizeAttr(1.0)
-    base_prim = base.GetPrim()
-    set_scale(base_prim, (0.3, 1.0, 0.05))
+    base_prim = UsdGeom.Xform.Define(stage, BASE_LINK).GetPrim()
     UsdPhysics.RigidBodyAPI.Apply(base_prim)
     set_inertial_properties(base_prim, **BASE_LINK_INERTIAL)
+
+    base_geom = UsdGeom.Cube.Define(stage, f"{BASE_LINK}/BaseGeometry")
+    base_geom.CreateSizeAttr(1.0)
+    set_scale(base_geom.GetPrim(), (0.3, 1.0, 0.05))
 
     make_camera(
         stage,
