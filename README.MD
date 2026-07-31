@@ -38,7 +38,8 @@ Run with default python intepreter of Isaacsim. Or
  
 1. Build USDA model (skip if already built).
 ```bash
-~/isaacsim/python.sh env/two_franka_table.py
+python3 env/generate_urdf.py
+~/isaacsim/python.sh env/two_franka_table_urdf.py
 ```
 
 2. Run standalone to start simulation
@@ -65,21 +66,44 @@ If want to run simulation match wall-clock real time
 --/app/runLoops/main/manualModeEnabled=true
 ```
 
-## Export URDF model
-
-1. Export urdf from usda 
+- Try publish 
 ```bash
-~/isaacsim/python.sh env/export_urdf.py
+ros2 topic pub --once /isaac_joint_commands sensor_msgs/msg/JointState "{
+  header: {stamp: {sec: 0, nanosec: 0}, frame_id: ''},
+  name: ['base_slider_joint'],
+  position: [0.5]
+}"
 ```
 
-2. Test urdf
+Move every controllable joint with a limit-aware sine trajectory:
+
+```bash
+python3 scripts/publish_sine_joint_commands.py
+```
+
+The default is a 0.1 Hz trajectory at 10% of the available joint travel.
+Use `--duration 30` to stop after 30 seconds or `--amplitude-scale 0.1` for
+smaller motion.
+
+## Generate URDF and SRDF models
+
+Generate the combined dual-FR3 descriptions directly from xacro:
+
+```bash
+python3 env/generate_urdf.py
+```
+
+This creates `env/urdf/prismatic_fr3_duo.urdf` and
+`env/urdf/prismatic_fr3_duo.srdf`.
+
+Test the URDF:
 
 Source ``source /opt/ros/humble/setup.bash`` in all terminal
 
 - Terminal 1
 ```
 ros2 run robot_state_publisher robot_state_publisher \
-  /home/hier-tony/Projects/dual_manipulation_isaac_sim/env/urdf/two_franka_table.urdf
+  /home/hier-tony/Projects/dual_manipulation_isaac_sim/env/urdf/prismatic_fr3_duo.urdf
 ```
 
 - Terminal 2

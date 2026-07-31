@@ -1,5 +1,8 @@
 # Python
 __pycache__/
 
-env/urdf/*
+env/urdf/*.urdf
+env/urdf/*.srdf
+env/urdf/meshes/
 env/*.usda
+env/*assets/

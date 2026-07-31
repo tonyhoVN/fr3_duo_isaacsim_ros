@@ -160,7 +160,7 @@ def compute(db):
     mapped_names = []
     for raw_name in db.inputs.jointNames:
         name = str(raw_name)
-        if name == "BaseSliderJoint":
+        if name == "base_slider_joint":
             mapped_names.append(name)
             continue
 
@@ -183,27 +183,28 @@ def compute(db):
     joint_name_mapper_script = """
 def compute(db):
     mapping = {
-        "slider": "BaseSliderJoint",
-        "base_slider": "BaseSliderJoint",
-        "BaseSliderJoint": "BaseSliderJoint",
-        "left_panda_joint1": "panda_joint1",
-        "left_panda_joint2": "panda_joint2",
-        "left_panda_joint3": "panda_joint3",
-        "left_panda_joint4": "panda_joint4",
-        "left_panda_joint5": "panda_joint5",
-        "left_panda_joint6": "panda_joint6",
-        "left_panda_joint7": "panda_joint7",
-        "left_panda_finger_joint1": "panda_finger_joint1",
-        "left_panda_finger_joint2": "panda_finger_joint2",
-        "right_panda_joint1": "panda_joint1_0",
-        "right_panda_joint2": "panda_joint2_0",
-        "right_panda_joint3": "panda_joint3_0",
-        "right_panda_joint4": "panda_joint4_0",
-        "right_panda_joint5": "panda_joint5_0",
-        "right_panda_joint6": "panda_joint6_0",
-        "right_panda_joint7": "panda_joint7_0",
-        "right_panda_finger_joint1": "panda_finger_joint1_0",
-        "right_panda_finger_joint2": "panda_finger_joint2_0",
+        "slider": "base_slider_joint",
+        "base_slider": "base_slider_joint",
+        "BaseSliderJoint": "base_slider_joint",
+        "base_slider_joint": "base_slider_joint",
+        "left_panda_joint1": "left_fr3_joint1",
+        "left_panda_joint2": "left_fr3_joint2",
+        "left_panda_joint3": "left_fr3_joint3",
+        "left_panda_joint4": "left_fr3_joint4",
+        "left_panda_joint5": "left_fr3_joint5",
+        "left_panda_joint6": "left_fr3_joint6",
+        "left_panda_joint7": "left_fr3_joint7",
+        "left_panda_finger_joint1": "left_fr3_finger_joint1",
+        "left_panda_finger_joint2": "left_fr3_finger_joint2",
+        "right_panda_joint1": "right_fr3_joint1",
+        "right_panda_joint2": "right_fr3_joint2",
+        "right_panda_joint3": "right_fr3_joint3",
+        "right_panda_joint4": "right_fr3_joint4",
+        "right_panda_joint5": "right_fr3_joint5",
+        "right_panda_joint6": "right_fr3_joint6",
+        "right_panda_joint7": "right_fr3_joint7",
+        "right_panda_finger_joint1": "right_fr3_finger_joint1",
+        "right_panda_finger_joint2": "right_fr3_finger_joint2",
     }
     db.outputs.jointNames = [mapping.get(str(name), str(name)) for name in db.inputs.jointNames]
 """
@@ -295,14 +296,14 @@ def _create_clock_graph(graph_path: str) -> None:
 
 
 def _build_ros2_interface() -> None:
-    from env.config import EGOCENTRIC, LEFT_HANDEYE, RAIL_LINK, RIGHT_HANDEYE
+    from env.config import EGOCENTRIC, LEFT_HANDEYE, RAIL_LINK, RIGHT_HANDEYE, DUAL_ARM_GEOMETRY
 
     _create_camera_graph("/ROS_Camera_Egocentric", f"{EGOCENTRIC}/RGBDCameraEgocentric", "/egocentric")
     _create_camera_graph("/ROS_Camera_LeftHandeye", f"{LEFT_HANDEYE}/RGBDCameraLeft", "/left_handeye")
     _create_camera_graph("/ROS_Camera_RightHandeye", f"{RIGHT_HANDEYE}/RGBDCameraRight", "/right_handeye")
 
     _create_clock_graph("/ROS_Clock")
-    _create_ros_action_graph(RAIL_LINK)
+    _create_ros_action_graph(DUAL_ARM_GEOMETRY)
 
     # _create_control_graph(
     #     "/ROS_Control_LeftFranka",

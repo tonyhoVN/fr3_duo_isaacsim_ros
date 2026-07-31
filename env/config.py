@@ -4,16 +4,17 @@
 from pathlib import Path
 WORLD = "/World"
 DUAL_ARM = f"{WORLD}/DualArmSystem"
-BASE_SYSTEM = f"{DUAL_ARM}/BaseSystem"
-BASE_LINK = f"{BASE_SYSTEM}/BaseLink"
-RAIL_LINK = f"{DUAL_ARM}/RailLink"
+DUAL_ARM_GEOMETRY = f"{DUAL_ARM}/Geometry"
+RAIL_LINK = f"{DUAL_ARM_GEOMETRY}/rail_link"
+BASE_LINK = f"{RAIL_LINK}/base_link"
+BASE_SYSTEM = BASE_LINK
 
-LEFT_FRANKA = f"{DUAL_ARM}/FrankaLeft"
-RIGHT_FRANKA = f"{DUAL_ARM}/FrankaRight"
+LEFT_FRANKA = f"{BASE_LINK}/left_fr3_link0"
+RIGHT_FRANKA = f"{BASE_LINK}/right_fr3_link0"
 
-EGOCENTRIC = f"{BASE_SYSTEM}/EgocentricCamera"
-LEFT_HANDEYE = f"{LEFT_FRANKA}/panda_hand/HandEyeCameraLeft"
-RIGHT_HANDEYE = f"{RIGHT_FRANKA}/panda_hand/HandEyeCameraRight"
+EGOCENTRIC = f"{BASE_LINK}/EgocentricCamera"
+LEFT_HANDEYE = f"{LEFT_FRANKA}/left_fr3_link1/left_fr3_link2/left_fr3_link3/left_fr3_link4/left_fr3_link5/left_fr3_link6/left_fr3_link7/left_fr3_link8/left_fr3_hand/HandEyeCameraLeft"
+RIGHT_HANDEYE = f"{RIGHT_FRANKA}/right_fr3_link1/right_fr3_link2/right_fr3_link3/right_fr3_link4/right_fr3_link5/right_fr3_link6/right_fr3_link7/right_fr3_link8/right_fr3_hand/HandEyeCameraRight"
 
 GRID_ENV_USD = (
     "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/"
@@ -32,6 +33,26 @@ FRANKA_USD = (
 ENV_FOLDER_DIR = Path(__file__).resolve().parent
 USDA_FILE_NAME = "two_franka_table_generated.usda"
 OUTPUT_USDA = f"{str(ENV_FOLDER_DIR)}/{USDA_FILE_NAME}"
+
+### Xacro-imported dual-FR3 scene ###
+ROS_VERSION = "humble"
+FRANKA_DESCRIPTION_DIR = ENV_FOLDER_DIR / "franka_description"
+FR3_URDF_XACRO = FRANKA_DESCRIPTION_DIR / "robots/fr3/fr3.urdf.xacro"
+FR3_SRDF_XACRO = FRANKA_DESCRIPTION_DIR / "robots/fr3/fr3.srdf.xacro"
+FR3_DYNAMICS_YAML = FRANKA_DESCRIPTION_DIR / "robots/fr3/dynamics.yaml"
+DUAL_FR3_URDF_DIR = ENV_FOLDER_DIR / "urdf"
+PRISMATIC_FR3_DUO_URDF_XACRO = DUAL_FR3_URDF_DIR / "prismatic_fr3_duo.urdf.xacro"
+PRISMATIC_FR3_DUO_SRDF_XACRO = DUAL_FR3_URDF_DIR / "prismatic_fr3_duo.srdf.xacro"
+PRISMATIC_FR3_DUO_URDF = DUAL_FR3_URDF_DIR / "prismatic_fr3_duo.urdf"
+PRISMATIC_FR3_DUO_SRDF = DUAL_FR3_URDF_DIR / "prismatic_fr3_duo.srdf"
+PRISMATIC_DYNAMICS_YAML = DUAL_FR3_URDF_DIR / "dynamics.yaml"
+TWO_FRANKA_URDF_OUTPUT = ENV_FOLDER_DIR / "two_franka_table_generated.usda"
+TWO_FRANKA_URDF_ASSET_DIR = ENV_FOLDER_DIR / "two_franka_table_urdf_assets"
+XACRO_EXECUTABLE = Path(f"/opt/ros/{ROS_VERSION}/bin/xacro")
+ROS_PYTHON_PATHS = (
+    f"/opt/ros/{ROS_VERSION}/local/lib/python3.10/dist-packages",
+    f"/opt/ros/{ROS_VERSION}/lib/python3.10/site-packages",
+)
 
 ### Simulation ###
 PHYSICS_DT = 1.0/60.0
@@ -58,7 +79,7 @@ FRANKA_URDF_LIMITS = {
 ### URDF export inertial properties ###
 RAIL_LINK_INERTIAL = {
     "mass": 1.0,
-    "diagonal_inertia": (0.0001, 0.0001, 0.0001),
+    "diagonal_inertia": (0.001, 0.001, 0.001),
 }
 
 BASE_LINK_INERTIAL = {
