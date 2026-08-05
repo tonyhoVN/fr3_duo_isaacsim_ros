@@ -1,3 +1,7 @@
 [submodule "env/franka_description"]
 	path = env/franka_description
 	url = https://github.com/frankarobotics/franka_description.git
+
+[submodule "env/ycb-tools"]
+	path = env/ycb-tools
+	url = https://github.com/sea-bass/ycb-tools.git

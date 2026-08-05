@@ -85,6 +85,54 @@ The default is a 0.1 Hz trajectory at 10% of the available joint travel.
 Use `--duration 30` to stop after 30 seconds or `--amplitude-scale 0.1` for
 smaller motion.
 
+## YCB objects
+
+Generate URDF files for every downloaded YCB model:
+
+```bash
+python3 env/create_ycb_urdf.py
+```
+
+Generate only selected models:
+
+```bash
+python3 env/create_ycb_urdf.py --objects cracker_box banana power_drill
+```
+
+Start the normal dual-FR3 scenario and randomly spawn five dynamic YCB objects
+on the table:
+
+```bash
+~/isaacsim/python.sh scripts/run_simulation_obj.py --number 5
+```
+
+Use `--seed` for reproducible selection and placement, or restrict the object
+pool with `--objects`:
+
+```bash
+~/isaacsim/python.sh scripts/run_simulation_obj.py \
+  --number 3 \
+  --seed 42 \
+  --objects cracker_box banana power_drill \
+  --x-range -0.3 0.3 \
+  --y-range -0.3 0.0
+```
+```bash
+~/isaacsim/python.sh scripts/run_simulation_obj.py \
+  --number 10 \
+  --x-range -0.3 0.3 \
+  --y-range -0.3 0.0
+```
+
+
+The runner detects the table bounds when the referenced table asset is loaded.
+`--x-range MIN MAX` and `--y-range MIN MAX` are expressed in the table's local
+coordinate frame, so the table's world translation and rotation are applied to
+the sampled object positions. `--table-height Z` remains a world Z coordinate.
+Every object receives a physics material with static friction `0.8` and dynamic
+friction `0.6` by default. Override these with `--static-friction` and
+`--dynamic-friction`.
+
 ## Generate URDF and SRDF models
 
 Generate the combined dual-FR3 descriptions directly from xacro:
