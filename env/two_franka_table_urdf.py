@@ -67,24 +67,71 @@ def make_camera(
     stage,
     mount_path: str,
     camera_name: str,
-    translation: tuple[float, float, float],
-    rotation_xyz_degrees: tuple[float, float, float],
 ) -> str:
+    """Create a camera using intrinsics and mount extrinsics from camera.yaml."""
+    import yaml
     from pxr import Gf, UsdGeom
 
+    camera_keys = {
+        "RGBDCameraEgocentric": "egocentric",
+        "RGBDCameraLeft": "left_handeye",
+        "RGBDCameraRight": "right_handeye",
+    }
+    try:
+        camera_key = camera_keys[camera_name]
+    except KeyError as error:
+        raise ValueError(f"No camera.yaml mapping for camera {camera_name!r}") from error
+
+    calibration_path = Path(__file__).resolve().parent / "urdf/camera.yaml"
+    with calibration_path.open(encoding="utf-8") as stream:
+        calibration = yaml.safe_load(stream)
+    intrinsics = calibration["intrinsics"]
+    extrinsics = calibration["cameras"][camera_key]["extrinsics"]
+    width, height = (int(value) for value in intrinsics["resolution"])
+    fx, fy, cx, cy = (
+        float(intrinsics[name]) for name in ("fx", "fy", "cx", "cy")
+    )
+    coefficients = [float(value) for value in intrinsics["distortion_coefficients"]]
+    if width <= 0 or height <= 0 or fx <= 0.0 or fy <= 0.0:
+        raise ValueError("camera.yaml resolution and focal lengths must be positive")
+    if intrinsics.get("distortion_model") != "opencvPinhole":
+        raise ValueError("camera.yaml distortion_model must be opencvPinhole")
+    if len(coefficients) != 12:
+        raise ValueError("camera.yaml distortion_coefficients must contain 12 values")
+
     mount = UsdGeom.Xform.Define(stage, mount_path).GetPrim()
-    set_translate(mount, translation)
-    set_rotate_xyz(mount, rotation_xyz_degrees)
+    set_translate(
+        mount, tuple(float(value) for value in extrinsics["translation_xyz_m"])
+    )
+    set_rotate_xyz(
+        mount,
+        tuple(float(value) for value in extrinsics["rotation_rpy_degrees"]),
+    )
     camera_path = f"{mount_path}/{camera_name}"
     camera = UsdGeom.Camera.Define(stage, camera_path)
     camera.CreateProjectionAttr(UsdGeom.Tokens.perspective)
-    camera.CreateFocalLengthAttr(20.13)
-    camera.CreateHorizontalApertureAttr(20.955)
-    camera.CreateVerticalApertureAttr(15.71625)
+    focal_length = 20.0
+    camera.CreateFocalLengthAttr(focal_length)
+    camera.CreateHorizontalApertureAttr(width * focal_length / fx)
+    camera.CreateVerticalApertureAttr(height * focal_length / fy)
     camera.CreateClippingRangeAttr(Gf.Vec2f(0.05, 5.0))
     camera.CreateFStopAttr(0.0)
     camera.CreateFocusDistanceAttr(1.0)
     camera.GetVisibilityAttr().Set(UsdGeom.Tokens.invisible)
+
+    camera_prim = camera.GetPrim()
+    camera_prim.ApplyAPI("OmniLensDistortionOpenCvPinholeAPI")
+    camera_prim.GetAttribute("omni:lensdistortion:model").Set("opencvPinhole")
+    prefix = "omni:lensdistortion:opencvPinhole"
+    camera_prim.GetAttribute(f"{prefix}:imageSize").Set(Gf.Vec2i(width, height))
+    for name, value in (("fx", fx), ("fy", fy), ("cx", cx), ("cy", cy)):
+        camera_prim.GetAttribute(f"{prefix}:{name}").Set(value)
+    coefficient_names = (
+        "k1", "k2", "p1", "p2", "k3", "k4",
+        "k5", "k6", "s1", "s2", "s3", "s4",
+    )
+    for name, value in zip(coefficient_names, coefficients):
+        camera_prim.GetAttribute(f"{prefix}:{name}").Set(value)
     return camera_path
 
 
@@ -220,6 +267,26 @@ def initialize_joints(stage, srdf_path: Path) -> None:
     drive.CreateStiffnessAttr().Set(stiffness)
     drive.CreateDampingAttr().Set(damping)
 
+    for joint_name in (
+    "left_fr3_finger_joint1",
+    "right_fr3_finger_joint1",
+    ):
+        finger = _find_unique_prim(
+            stage, DUAL_ARM, joint_name, UsdPhysics.PrismaticJoint
+        )
+
+        state = PhysxSchema.JointStateAPI.Apply(finger, "linear")
+        state.CreatePositionAttr().Set(0.0)
+        state.CreateVelocityAttr().Set(0.0)
+
+        drive = UsdPhysics.DriveAPI.Apply(finger, "linear")
+        drive.CreateTypeAttr("force")
+        drive.CreateTargetPositionAttr().Set(0.0)
+        drive.CreateTargetVelocityAttr().Set(0.0)
+        drive.CreateStiffnessAttr().Set(1000.0)
+        drive.CreateDampingAttr().Set(10.0)
+        drive.CreateMaxForceAttr().Set(100.0)
+
 
 def build_stage(
     output_path: Path = TWO_FRANKA_URDF_OUTPUT,
@@ -295,22 +362,16 @@ def build_stage(
         stage,
         f"{base.GetPath()}/EgocentricCamera",
         "RGBDCameraEgocentric",
-        (0.0, 0.0, 1.0),
-        (25.0, 0.0, -90.0),
     )
     left_camera = make_camera(
         stage,
         f"{left_hand.GetPath()}/HandEyeCameraLeft",
         "RGBDCameraLeft",
-        (0.06, 0.0, 0.02),
-        (0.0, 180.0, -90.0),
     )
     right_camera = make_camera(
         stage,
         f"{right_hand.GetPath()}/HandEyeCameraRight",
         "RGBDCameraRight",
-        (0.06, 0.0, 0.02),
-        (0.0, 180.0, -90.0),
     )
 
     output_path = output_path.resolve()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -93,11 +94,102 @@ def enable_graph_ui(simulation_app):
     app_utils.enable_extension("omni.graph.ui")
     simulation_app.update()
 
+
+@lru_cache(maxsize=1)
+def _load_camera_calibration() -> dict:
+    """Load the shared D435i intrinsics and per-camera mount extrinsics."""
+    import yaml
+
+    calibration_path = Path(__file__).resolve().parents[1] / "env/urdf/camera.yaml"
+    with calibration_path.open(encoding="utf-8") as stream:
+        calibration = yaml.safe_load(stream)
+    if not isinstance(calibration, dict):
+        raise ValueError(f"Camera calibration must be a mapping: {calibration_path}")
+    return calibration
+
+
+def _configure_camera_from_yaml(camera_prim_path: str, topic_prefix: str) -> dict:
+    """Apply YAML intrinsics to a camera and its configured pose to its parent."""
+    import omni.usd
+    from pxr import Gf, UsdGeom
+
+    calibration = _load_camera_calibration()
+    intrinsics = calibration["intrinsics"]
+    camera_key = topic_prefix.strip("/")
+    extrinsics = calibration["cameras"][camera_key]["extrinsics"]
+
+    width, height = (int(value) for value in intrinsics["resolution"])
+    fx, fy, cx, cy = (
+        float(intrinsics[name]) for name in ("fx", "fy", "cx", "cy")
+    )
+    coefficients = [float(value) for value in intrinsics["distortion_coefficients"]]
+    if width <= 0 or height <= 0 or fx <= 0.0 or fy <= 0.0:
+        raise ValueError("camera.yaml resolution and focal lengths must be positive")
+    if intrinsics.get("distortion_model") != "opencvPinhole":
+        raise ValueError("camera.yaml distortion_model must be opencvPinhole")
+    if len(coefficients) != 12:
+        raise ValueError("camera.yaml distortion_coefficients must contain 12 values")
+
+    stage = omni.usd.get_context().get_stage()
+    if stage is None:
+        raise RuntimeError("Cannot configure cameras without an open USD stage")
+    camera_prim = stage.GetPrimAtPath(camera_prim_path)
+    if not camera_prim.IsValid() or not camera_prim.IsA(UsdGeom.Camera):
+        raise ValueError(f"Invalid USD camera prim: {camera_prim_path}")
+
+    # Isaac Sim's ROS2CameraInfoHelper reads K and D from this modern schema.
+    camera_prim.ApplyAPI("OmniLensDistortionOpenCvPinholeAPI")
+    camera_prim.GetAttribute("omni:lensdistortion:model").Set("opencvPinhole")
+    prefix = "omni:lensdistortion:opencvPinhole"
+    camera_prim.GetAttribute(f"{prefix}:imageSize").Set(Gf.Vec2i(width, height))
+    for name, value in (("fx", fx), ("fy", fy), ("cx", cx), ("cy", cy)):
+        camera_prim.GetAttribute(f"{prefix}:{name}").Set(value)
+    coefficient_names = (
+        "k1", "k2", "p1", "p2", "k3", "k4",
+        "k5", "k6", "s1", "s2", "s3", "s4",
+    )
+    for name, value in zip(coefficient_names, coefficients):
+        camera_prim.GetAttribute(f"{prefix}:{name}").Set(value)
+
+    # Keep the ordinary USD pinhole attributes consistent with the calibration.
+    camera = UsdGeom.Camera(camera_prim)
+    focal_length = 20.0
+    camera.GetFocalLengthAttr().Set(focal_length)
+    camera.GetHorizontalApertureAttr().Set(width * focal_length / fx)
+    camera.GetVerticalApertureAttr().Set(height * focal_length / fy)
+
+    mount_prim = camera_prim.GetParent()
+    mount_xform = UsdGeom.Xformable(mount_prim)
+    translation = Gf.Vec3d(*map(float, extrinsics["translation_xyz_m"]))
+    rotation = Gf.Vec3f(*map(float, extrinsics["rotation_rpy_degrees"]))
+    translate_op = next(
+        (op for op in mount_xform.GetOrderedXformOps() if op.GetOpType() == UsdGeom.XformOp.TypeTranslate),
+        None,
+    )
+    rotate_op = next(
+        (op for op in mount_xform.GetOrderedXformOps() if op.GetOpType() == UsdGeom.XformOp.TypeRotateXYZ),
+        None,
+    )
+    if translate_op is None:
+        translate_op = mount_xform.AddTranslateOp()
+    if rotate_op is None:
+        rotate_op = mount_xform.AddRotateXYZOp()
+    translate_op.Set(translation)
+    rotate_op.Set(rotation)
+
+    return {
+        "width": width,
+        "height": height,
+        "frame_id": str(calibration["cameras"][camera_key]["frame_id"]),
+    }
+
+
 def create_camera_graph(graph_path: str, camera_prim_path: str, topic_prefix: str) -> None:
     import omni.graph.core as og
     import usdrt.Sdf
     import isaacsim.core.experimental.utils.prim as prim_utils
 
+    camera_config = _configure_camera_from_yaml(camera_prim_path, topic_prefix)
     try:
         og.Controller.edit(
             {"graph_path": graph_path, "evaluator_name": "execution"},
@@ -108,26 +200,35 @@ def create_camera_graph(graph_path: str, camera_prim_path: str, topic_prefix: st
                     ("Context", "isaacsim.ros2.bridge.ROS2Context"),
                     ("RGBPublish", "isaacsim.ros2.bridge.ROS2CameraHelper"),
                     ("DepthPublish", "isaacsim.ros2.bridge.ROS2CameraHelper"),
+                    ("CameraInfoPublish", "isaacsim.ros2.bridge.ROS2CameraInfoHelper"),
                 ],
                 og.Controller.Keys.SET_VALUES: [
                     ("CreateRenderProduct.inputs:cameraPrim", [usdrt.Sdf.Path(camera_prim_path)]),
-                    ("CreateRenderProduct.inputs:width", 1280),
-                    ("CreateRenderProduct.inputs:height", 720),
+                    ("CreateRenderProduct.inputs:width", camera_config["width"]),
+                    ("CreateRenderProduct.inputs:height", camera_config["height"]),
                     ("RGBPublish.inputs:topicName", f"{topic_prefix}/rgb"),
                     ("RGBPublish.inputs:type", "rgb"),
+                    ("RGBPublish.inputs:frameId", camera_config["frame_id"]),
                     ("RGBPublish.inputs:resetSimulationTimeOnStop", True),
                     ("DepthPublish.inputs:topicName", f"{topic_prefix}/depth"),
                     ("DepthPublish.inputs:type", "depth"),
+                    ("DepthPublish.inputs:frameId", camera_config["frame_id"]),
                     ("DepthPublish.inputs:resetSimulationTimeOnStop", True),
+                    ("CameraInfoPublish.inputs:topicName", f"{topic_prefix}/camera_info"),
+                    ("CameraInfoPublish.inputs:frameId", camera_config["frame_id"]),
+                    ("CameraInfoPublish.inputs:resetSimulationTimeOnStop", True),
                 ],
                 og.Controller.Keys.CONNECT: [
                     ("OnPlaybackTick.outputs:tick", "CreateRenderProduct.inputs:execIn"),
                     ("CreateRenderProduct.outputs:execOut", "RGBPublish.inputs:execIn"),
                     ("CreateRenderProduct.outputs:execOut", "DepthPublish.inputs:execIn"),
+                    ("CreateRenderProduct.outputs:execOut", "CameraInfoPublish.inputs:execIn"),
                     ("CreateRenderProduct.outputs:renderProductPath", "RGBPublish.inputs:renderProductPath"),
                     ("CreateRenderProduct.outputs:renderProductPath", "DepthPublish.inputs:renderProductPath"),
+                    ("CreateRenderProduct.outputs:renderProductPath", "CameraInfoPublish.inputs:renderProductPath"),
                     ("Context.outputs:context", "RGBPublish.inputs:context"),
                     ("Context.outputs:context", "DepthPublish.inputs:context"),
+                    ("Context.outputs:context", "CameraInfoPublish.inputs:context"),
                 ],
             },
         )

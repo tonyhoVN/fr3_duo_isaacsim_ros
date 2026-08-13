@@ -1,0 +1,31 @@
+# Nominal Intel RealSense D435i-style RGB-D calibration. Real D435i factory
+# calibration varies by device; replace these values with the target unit's
+# calibration when matching physical hardware.
+intrinsics:
+  resolution: [1280, 720]
+  # Nominal rectified 69.4 x 42.5 degree field of view with square pixels.
+  fx: 925.0
+  fy: 925.0
+  cx: 640.0
+  cy: 360.0
+  distortion_model: opencvPinhole
+  # OpenCV order: k1 k2 p1 p2 k3 k4 k5 k6 s1 s2 s3 s4.
+  # Rectified RealSense streams have zero distortion.
+  distortion_coefficients: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+cameras:
+  egocentric:
+    frame_id: egocentric_color_optical_frame
+    extrinsics:
+      translation_xyz_m: [0.0, 0.0, 1.0]
+      rotation_rpy_degrees: [25.0, 0.0, -90.0]
+  left_handeye:
+    frame_id: left_handeye_color_optical_frame
+    extrinsics:
+      translation_xyz_m: [0.06, 0.0, 0.02]
+      rotation_rpy_degrees: [0.0, 180.0, -90.0]
+  right_handeye:
+    frame_id: right_handeye_color_optical_frame
+    extrinsics:
+      translation_xyz_m: [0.06, 0.0, 0.02]
+      rotation_rpy_degrees: [0.0, 180.0, -90.0]
