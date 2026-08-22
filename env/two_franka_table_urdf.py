@@ -70,7 +70,7 @@ def make_camera(
 ) -> str:
     """Create a camera using intrinsics and mount extrinsics from camera.yaml."""
     import yaml
-    from pxr import Gf, UsdGeom
+    from pxr import Gf, Sdf, UsdGeom
 
     camera_keys = {
         "RGBDCameraEgocentric": "egocentric",
@@ -120,6 +120,9 @@ def make_camera(
     camera.GetVisibilityAttr().Set(UsdGeom.Tokens.invisible)
 
     camera_prim = camera.GetPrim()
+    camera_prim.CreateAttribute(
+        "isaac:nameOverride", Sdf.ValueTypeNames.String
+    ).Set(str(calibration["cameras"][camera_key]["frame_id"]))
     camera_prim.ApplyAPI("OmniLensDistortionOpenCvPinholeAPI")
     camera_prim.GetAttribute("omni:lensdistortion:model").Set("opencvPinhole")
     prefix = "omni:lensdistortion:opencvPinhole"

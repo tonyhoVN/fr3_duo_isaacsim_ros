@@ -111,7 +111,7 @@ def _load_camera_calibration() -> dict:
 def _configure_camera_from_yaml(camera_prim_path: str, topic_prefix: str) -> dict:
     """Apply YAML intrinsics to a camera and its configured pose to its parent."""
     import omni.usd
-    from pxr import Gf, UsdGeom
+    from pxr import Gf, Sdf, UsdGeom
 
     calibration = _load_camera_calibration()
     intrinsics = calibration["intrinsics"]
@@ -137,6 +137,13 @@ def _configure_camera_from_yaml(camera_prim_path: str, topic_prefix: str) -> dic
     if not camera_prim.IsValid() or not camera_prim.IsA(UsdGeom.Camera):
         raise ValueError(f"Invalid USD camera prim: {camera_prim_path}")
 
+    frame_id = str(calibration["cameras"][camera_key]["frame_id"])
+    # IsaacComputeTransformTree honors this attribute. It keeps the TF child
+    # frame identical to the frame_id used by RGB, aligned depth, and CameraInfo.
+    camera_prim.CreateAttribute(
+        "isaac:nameOverride", Sdf.ValueTypeNames.String
+    ).Set(frame_id)
+
     # Isaac Sim's ROS2CameraInfoHelper reads K and D from this modern schema.
     camera_prim.ApplyAPI("OmniLensDistortionOpenCvPinholeAPI")
     camera_prim.GetAttribute("omni:lensdistortion:model").Set("opencvPinhole")
@@ -159,6 +166,9 @@ def _configure_camera_from_yaml(camera_prim_path: str, topic_prefix: str) -> dic
     camera.GetVerticalApertureAttr().Set(height * focal_length / fy)
 
     mount_prim = camera_prim.GetParent()
+    attachment_prim = mount_prim.GetParent()
+    if not attachment_prim.IsValid():
+        raise ValueError(f"Camera mount has no valid attachment parent: {mount_prim.GetPath()}")
     mount_xform = UsdGeom.Xformable(mount_prim)
     translation = Gf.Vec3d(*map(float, extrinsics["translation_xyz_m"]))
     rotation = Gf.Vec3f(*map(float, extrinsics["rotation_rpy_degrees"]))
@@ -180,7 +190,8 @@ def _configure_camera_from_yaml(camera_prim_path: str, topic_prefix: str) -> dic
     return {
         "width": width,
         "height": height,
-        "frame_id": str(calibration["cameras"][camera_key]["frame_id"]),
+        "frame_id": frame_id,
+        "parent_prim_path": str(attachment_prim.GetPath()),
     }
 
 
@@ -196,30 +207,47 @@ def create_camera_graph(graph_path: str, camera_prim_path: str, topic_prefix: st
             {
                 og.Controller.Keys.CREATE_NODES: [
                     ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
+                    ("ReadSimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
                     ("CreateRenderProduct", "isaacsim.core.nodes.IsaacCreateRenderProduct"),
+                    ("ComputeCameraTF", "isaacsim.core.nodes.IsaacComputeTransformTree"),
                     ("Context", "isaacsim.ros2.bridge.ROS2Context"),
                     ("RGBPublish", "isaacsim.ros2.bridge.ROS2CameraHelper"),
                     ("DepthPublish", "isaacsim.ros2.bridge.ROS2CameraHelper"),
                     ("CameraInfoPublish", "isaacsim.ros2.bridge.ROS2CameraInfoHelper"),
+                    ("TFPublish", "isaacsim.ros2.bridge.ROS2PublishTransformTree"),
                 ],
                 og.Controller.Keys.SET_VALUES: [
                     ("CreateRenderProduct.inputs:cameraPrim", [usdrt.Sdf.Path(camera_prim_path)]),
                     ("CreateRenderProduct.inputs:width", camera_config["width"]),
                     ("CreateRenderProduct.inputs:height", camera_config["height"]),
-                    ("RGBPublish.inputs:topicName", f"{topic_prefix}/rgb"),
+                    ("ComputeCameraTF.inputs:targetPrims", [usdrt.Sdf.Path(camera_prim_path)]),
+                    (
+                        "ComputeCameraTF.inputs:parentPrim",
+                        [usdrt.Sdf.Path(camera_config["parent_prim_path"])],
+                    ),
+                    ("RGBPublish.inputs:topicName", f"{topic_prefix}/color/image_raw"),
                     ("RGBPublish.inputs:type", "rgb"),
                     ("RGBPublish.inputs:frameId", camera_config["frame_id"]),
                     ("RGBPublish.inputs:resetSimulationTimeOnStop", True),
-                    ("DepthPublish.inputs:topicName", f"{topic_prefix}/depth"),
+                    (
+                        "DepthPublish.inputs:topicName",
+                        f"{topic_prefix}/aligned_depth_to_color/image_raw",
+                    ),
                     ("DepthPublish.inputs:type", "depth"),
                     ("DepthPublish.inputs:frameId", camera_config["frame_id"]),
                     ("DepthPublish.inputs:resetSimulationTimeOnStop", True),
-                    ("CameraInfoPublish.inputs:topicName", f"{topic_prefix}/camera_info"),
+                    (
+                        "CameraInfoPublish.inputs:topicName",
+                        f"{topic_prefix}/color/camera_info",
+                    ),
                     ("CameraInfoPublish.inputs:frameId", camera_config["frame_id"]),
                     ("CameraInfoPublish.inputs:resetSimulationTimeOnStop", True),
+                    ("TFPublish.inputs:topicName", "/tf_static"),
+                    ("TFPublish.inputs:staticPublisher", True),
                 ],
                 og.Controller.Keys.CONNECT: [
                     ("OnPlaybackTick.outputs:tick", "CreateRenderProduct.inputs:execIn"),
+                    ("OnPlaybackTick.outputs:tick", "ComputeCameraTF.inputs:execIn"),
                     ("CreateRenderProduct.outputs:execOut", "RGBPublish.inputs:execIn"),
                     ("CreateRenderProduct.outputs:execOut", "DepthPublish.inputs:execIn"),
                     ("CreateRenderProduct.outputs:execOut", "CameraInfoPublish.inputs:execIn"),
@@ -229,6 +257,13 @@ def create_camera_graph(graph_path: str, camera_prim_path: str, topic_prefix: st
                     ("Context.outputs:context", "RGBPublish.inputs:context"),
                     ("Context.outputs:context", "DepthPublish.inputs:context"),
                     ("Context.outputs:context", "CameraInfoPublish.inputs:context"),
+                    ("ComputeCameraTF.outputs:execOut", "TFPublish.inputs:execIn"),
+                    ("ComputeCameraTF.outputs:parentFrames", "TFPublish.inputs:parentFrames"),
+                    ("ComputeCameraTF.outputs:childFrames", "TFPublish.inputs:childFrames"),
+                    ("ComputeCameraTF.outputs:translations", "TFPublish.inputs:translations"),
+                    ("ComputeCameraTF.outputs:orientations", "TFPublish.inputs:orientations"),
+                    ("ReadSimTime.outputs:simulationTime", "TFPublish.inputs:timeStamp"),
+                    ("Context.outputs:context", "TFPublish.inputs:context"),
                 ],
             },
         )

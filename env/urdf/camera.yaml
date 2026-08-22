@@ -14,18 +14,20 @@ intrinsics:
   distortion_coefficients: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 cameras:
+  # Each frame_id follows REP-103 optical axes: +X right, +Y down, +Z forward.
+  # Names are unique because all three simulated D435i cameras publish to /tf.
   egocentric:
-    frame_id: egocentric_color_optical_frame
+    frame_id: egocentric_camera_color_optical_frame
     extrinsics:
       translation_xyz_m: [0.0, 0.0, 1.0]
       rotation_rpy_degrees: [25.0, 0.0, -90.0]
   left_handeye:
-    frame_id: left_handeye_color_optical_frame
+    frame_id: left_handeye_camera_color_optical_frame
     extrinsics:
       translation_xyz_m: [0.06, 0.0, 0.02]
       rotation_rpy_degrees: [0.0, 180.0, -90.0]
   right_handeye:
-    frame_id: right_handeye_color_optical_frame
+    frame_id: right_handeye_camera_color_optical_frame
     extrinsics:
       translation_xyz_m: [0.06, 0.0, 0.02]
       rotation_rpy_degrees: [0.0, 180.0, -90.0]
