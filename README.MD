@@ -36,7 +36,7 @@ The scene builder creates a minimal USD stage with:
 
 Run with default python intepreter of Isaacsim. Or 
  
-1. Build USDA model (skip if already built).
+1. Build URDF and USDA model (skip if already built).
 ```bash
 python3 env/generate_urdf.py
 ~/isaacsim/python.sh env/two_franka_table_urdf.py
@@ -56,6 +56,37 @@ export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$isaac_sim_package_path/exts/isaacsim.ro
 - Then run simulation using isaacsim python
 ```bash 
 ~/isaacsim/python.sh scripts/run_simulation_sync.py
+```
+
+The default `pd` mode consumes desired position and velocity. To enable MIT
+control, where each command is interpreted as
+`Kp(q_des-q) + Kd(v_des-v) + torque_ff`, run:
+
+```bash
+~/isaacsim/python.sh scripts/run_simulation_sync.py --control-mode mit
+```
+
+The object-spawning runner supports the same option:
+
+```bash
+~/isaacsim/python.sh scripts/run_simulation_obj.py --control-mode mit
+```
+
+MIT mode uses the stiffness and damping already configured on each USD joint as
+`Kp` and `Kd`. Publish `name`, `position`, `velocity`, and `effort` arrays of the
+same length; `effort` is the feed-forward torque (or force for prismatic joints).
+The resulting effort is clamped to each joint's configured maximum force.
+
+For example, continuously hold one revolute joint at zero position and velocity
+while adding `0.5 Nm` feed-forward torque:
+
+```bash
+ros2 topic pub --rate 100 /isaac_joint_commands sensor_msgs/msg/JointState "{
+  name: ['left_fr3_joint1'],
+  position: [0.0],
+  velocity: [0.0],
+  effort: [0.5]
+}"
 ```
 
 If want to run simulation match wall-clock real time

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 from functools import lru_cache
@@ -277,17 +278,123 @@ def create_camera_graph(graph_path: str, camera_prim_path: str, topic_prefix: st
         print(e)
 
 
-def create_ros_action_graph(articulation_root_path: str) -> None:
+def _prepare_mit_joint_drives(
+    robot_root_path: str,
+) -> dict[str, tuple[float, float, float | None]]:
+    """Capture drive gains and disable native drives for effort-only MIT control."""
+    import omni.usd
+
+    stage = omni.usd.get_context().get_stage()
+    if stage is None:
+        raise RuntimeError("Cannot configure MIT control without an open USD stage")
+
+    gains: dict[str, tuple[float, float, float | None]] = {}
+    for prim in stage.Traverse():
+        if not str(prim.GetPath()).startswith(robot_root_path + "/"):
+            continue
+
+        # Revolute and prismatic joints use different DriveAPI instance names.
+        for drive_type in ("angular", "linear"):
+            prefix = f"drive:{drive_type}:physics"
+            stiffness = prim.GetAttribute(f"{prefix}:stiffness")
+            damping = prim.GetAttribute(f"{prefix}:damping")
+            if not stiffness.IsValid() or not damping.IsValid():
+                continue
+
+            kp = float(stiffness.Get() or 0.0)
+            kd = float(damping.Get() or 0.0)
+            max_force_attr = prim.GetAttribute(f"{prefix}:maxForce")
+            max_force_raw = max_force_attr.Get() if max_force_attr.IsValid() else None
+            max_force_value = float(max_force_raw) if max_force_raw is not None else math.inf
+            max_force = max_force_value if math.isfinite(max_force_value) else None
+            gains[prim.GetName()] = (kp, kd, max_force)
+
+            # MIT torque is computed explicitly, so native PD gains must be off.
+            stiffness.Set(0.0)
+            damping.Set(0.0)
+            break
+
+    if not gains:
+        raise RuntimeError(f"No driven joints found below {robot_root_path}")
+    return gains
+
+
+def _make_mit_controller_script(
+    gains: dict[str, tuple[float, float, float | None]],
+) -> str:
+    """Build the ScriptNode program implementing fixed-gain MIT control."""
+    template = """
+GAINS = __GAINS__
+
+def compute(db):
+    names = [str(name) for name in db.inputs.jointNames]
+    positions = list(db.inputs.positionCommand)
+    velocities = list(db.inputs.velocityCommand)
+    feedforward = list(db.inputs.effortCommand)
+
+    # A valid MIT command supplies q_des, v_des, and torque_ff per joint.
+    if not (len(names) == len(positions) == len(velocities) == len(feedforward)):
+        db.outputs.jointNames = []
+        db.outputs.effortCommand = []
+        return
+
+    measured = {
+        str(name): (float(position), float(velocity))
+        for name, position, velocity in zip(
+            db.inputs.measuredJointNames,
+            db.inputs.measuredPositions,
+            db.inputs.measuredVelocities,
+        )
+    }
+    output_names = []
+    output_efforts = []
+    for name, q_des, v_des, torque_ff in zip(
+        names, positions, velocities, feedforward
+    ):
+        if name not in measured or name not in GAINS:
+            continue
+        q, velocity = measured[name]
+        kp, kd, max_force = GAINS[name]
+        torque = kp * (float(q_des) - q)
+        torque += kd * (float(v_des) - velocity) + float(torque_ff)
+
+        # Match the physical joint's configured effort/force limit.
+        if max_force is not None:
+            torque = max(-max_force, min(max_force, torque))
+        output_names.append(name)
+        output_efforts.append(torque)
+
+    db.outputs.jointNames = output_names
+    db.outputs.effortCommand = output_efforts
+"""
+    return template.replace("__GAINS__", repr(gains))
+
+
+def create_ros_action_graph(
+    articulation_root_path: str,
+    control_mode: str = "pd",
+    robot_root_path: str | None = None,
+) -> None:
     """Create the ROS 2 action graph for joint state communication.
 
     Args:
         articulation_root_path: USD prim path for the active articulation root.
+        control_mode: ``pd`` uses native position/velocity drives; ``mit``
+            computes PD plus feed-forward torque and applies effort only.
+        robot_root_path: Root used to discover joint drives in MIT mode.
     """
     import omni.graph.core as og
     import usdrt.Sdf
+    from env.config import JOINT_CONTROL_MODES
+
+    if control_mode not in JOINT_CONTROL_MODES:
+        raise ValueError(
+            f"Unknown joint control mode {control_mode!r}; expected {JOINT_CONTROL_MODES}"
+        )
+    if control_mode == "mit" and robot_root_path is None:
+        raise ValueError("robot_root_path is required for MIT control")
 
     RAW_JOINT_STATES_TOPIC = "/isaac_joint_states"
-
 
     publish_name_mapper_script = """
 def compute(db):
@@ -344,6 +451,85 @@ def compute(db):
     db.outputs.jointNames = [mapping.get(str(name), str(name)) for name in db.inputs.jointNames]
 """
 
+    # Build the mode-specific command path while sharing ROS state publishing.
+    controller_nodes = []
+    controller_attributes = []
+    controller_values = []
+    if control_mode == "mit":
+        mit_gains = _prepare_mit_joint_drives(robot_root_path)
+        controller_nodes.append(("MITController", "omni.graph.scriptnode.ScriptNode"))
+        controller_attributes.extend(
+            [
+                ("MITController.inputs:jointNames", "token[]"),
+                ("MITController.inputs:positionCommand", "double[]"),
+                ("MITController.inputs:velocityCommand", "double[]"),
+                ("MITController.inputs:effortCommand", "double[]"),
+                ("MITController.inputs:measuredJointNames", "token[]"),
+                ("MITController.inputs:measuredPositions", "double[]"),
+                ("MITController.inputs:measuredVelocities", "double[]"),
+                ("MITController.outputs:jointNames", "token[]"),
+                ("MITController.outputs:effortCommand", "double[]"),
+            ]
+        )
+        controller_values.append(
+            ("MITController.inputs:script", _make_mit_controller_script(mit_gains))
+        )
+
+    if control_mode == "pd":
+        controller_connections = [
+            ("JointNameMapper.outputs:execOut", "ArticulationController.inputs:execIn"),
+            (
+                "JointNameMapper.outputs:jointNames",
+                "ArticulationController.inputs:jointNames",
+            ),
+            (
+                "SubscribeJointState.outputs:positionCommand",
+                "ArticulationController.inputs:positionCommand",
+            ),
+            (
+                "SubscribeJointState.outputs:velocityCommand",
+                "ArticulationController.inputs:velocityCommand",
+            ),
+        ]
+    else:
+        controller_connections = [
+            ("PublishNameMapper.outputs:execOut", "MITController.inputs:execIn"),
+            ("JointNameMapper.outputs:jointNames", "MITController.inputs:jointNames"),
+            (
+                "SubscribeJointState.outputs:positionCommand",
+                "MITController.inputs:positionCommand",
+            ),
+            (
+                "SubscribeJointState.outputs:velocityCommand",
+                "MITController.inputs:velocityCommand",
+            ),
+            (
+                "SubscribeJointState.outputs:effortCommand",
+                "MITController.inputs:effortCommand",
+            ),
+            (
+                "PublishNameMapper.outputs:jointNames",
+                "MITController.inputs:measuredJointNames",
+            ),
+            (
+                "ReadJointState.outputs:jointPositions",
+                "MITController.inputs:measuredPositions",
+            ),
+            (
+                "ReadJointState.outputs:jointVelocities",
+                "MITController.inputs:measuredVelocities",
+            ),
+            ("MITController.outputs:execOut", "ArticulationController.inputs:execIn"),
+            (
+                "MITController.outputs:jointNames",
+                "ArticulationController.inputs:jointNames",
+            ),
+            (
+                "MITController.outputs:effortCommand",
+                "ArticulationController.inputs:effortCommand",
+            ),
+        ]
+
     try:
         og.Controller.edit(
             {"graph_path": "/ROS_Control_DualArm", "evaluator_name": "execution"},
@@ -358,13 +544,13 @@ def compute(db):
                     ("SubscribeJointState", "isaacsim.ros2.bridge.ROS2SubscribeJointState"),
                     ("JointNameMapper", "omni.graph.scriptnode.ScriptNode"),
                     ("ArticulationController", "isaacsim.core.nodes.IsaacArticulationController"),
-                ],
+                ] + controller_nodes,
                 og.Controller.Keys.CREATE_ATTRIBUTES: [
                     ("PublishNameMapper.inputs:jointNames", "token[]"),
                     ("PublishNameMapper.outputs:jointNames", "token[]"),
                     ("JointNameMapper.inputs:jointNames", "token[]"),
                     ("JointNameMapper.outputs:jointNames", "token[]"),
-                ],
+                ] + controller_attributes,
                 og.Controller.Keys.CONNECT: [
                     ("OnPlaybackTick.outputs:tick", "ReadJointState.inputs:execIn"),
                     ("ReadJointState.outputs:execOut", "PublishNameMapper.inputs:execIn"),
@@ -383,18 +569,7 @@ def compute(db):
                     ("ReadSimTime.outputs:simulationTime", "PublishJointState.inputs:timeStamp"),
                     ("SubscribeJointState.outputs:execOut", "JointNameMapper.inputs:execIn"),
                     ("SubscribeJointState.outputs:jointNames", "JointNameMapper.inputs:jointNames"),
-                    ("JointNameMapper.outputs:execOut", "ArticulationController.inputs:execIn"),
-                    ("JointNameMapper.outputs:jointNames", "ArticulationController.inputs:jointNames"),
-                    (
-                        "SubscribeJointState.outputs:positionCommand",
-                        "ArticulationController.inputs:positionCommand",
-                    ),
-                    (
-                        "SubscribeJointState.outputs:velocityCommand",
-                        "ArticulationController.inputs:velocityCommand",
-                    ),
-                    ("SubscribeJointState.outputs:effortCommand", "ArticulationController.inputs:effortCommand"),
-                ],
+                ] + controller_connections,
                 og.Controller.Keys.SET_VALUES: [
                     ("ReadJointState.inputs:prim", [usdrt.Sdf.Path(articulation_root_path)]),
                     ("PublishNameMapper.inputs:script", publish_name_mapper_script),
@@ -402,11 +577,13 @@ def compute(db):
                     ("ArticulationController.inputs:robotPath", articulation_root_path),
                     ("PublishJointState.inputs:topicName", RAW_JOINT_STATES_TOPIC),
                     ("SubscribeJointState.inputs:topicName", "isaac_joint_commands"),
-                ],
+                ] + controller_values,
             },
         )
-    except Exception as e:
-        print(e)
+    except Exception as error:
+        raise RuntimeError(
+            f"Failed to create ROS joint graph in {control_mode!r} mode"
+        ) from error
 
 
 def create_clock_graph(graph_path: str) -> None:
@@ -430,15 +607,21 @@ def create_clock_graph(graph_path: str) -> None:
     )
 
 
-def build_ros2_interface() -> None:
-    from env.config import EGOCENTRIC, LEFT_HANDEYE, RAIL_LINK, RIGHT_HANDEYE, DUAL_ARM_GEOMETRY
+def build_ros2_interface(control_mode: str = "pd") -> None:
+    from env.config import (
+        DUAL_ARM,
+        DUAL_ARM_GEOMETRY,
+        EGOCENTRIC,
+        LEFT_HANDEYE,
+        RIGHT_HANDEYE,
+    )
 
     create_camera_graph("/ROS_Camera_Egocentric", f"{EGOCENTRIC}/RGBDCameraEgocentric", "/egocentric")
     create_camera_graph("/ROS_Camera_LeftHandeye", f"{LEFT_HANDEYE}/RGBDCameraLeft", "/left_handeye")
     create_camera_graph("/ROS_Camera_RightHandeye", f"{RIGHT_HANDEYE}/RGBDCameraRight", "/right_handeye")
 
     create_clock_graph("/ROS_Clock")
-    create_ros_action_graph(DUAL_ARM_GEOMETRY)
+    create_ros_action_graph(DUAL_ARM_GEOMETRY, control_mode, DUAL_ARM)
 
     # _create_control_graph(
     #     "/ROS_Control_LeftFranka",

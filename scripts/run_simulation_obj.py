@@ -17,20 +17,20 @@ try:
         append_internal_ros_libs_from_isaacsim_path,
         bootstrap_repo_path,
         create_simulation_app,
+        enable_collision_viewer,
         enable_ros2_bridge,
         prefer_internal_ros_libraries,
         wait_for_stage_load,
-        enable_collision_viewer
     )
 except ModuleNotFoundError:
     from simulation_utils import (  # type: ignore[no-redef]
         append_internal_ros_libs_from_isaacsim_path,
         bootstrap_repo_path,
         create_simulation_app,
+        enable_collision_viewer,
         enable_ros2_bridge,
         prefer_internal_ros_libraries,
         wait_for_stage_load,
-        enable_collision_viewer
     )
 
 
@@ -242,6 +242,9 @@ def _choose_models(rng: random.Random, models: list[Path], number: int) -> list[
 
 
 def main() -> int:
+    bootstrap_repo_path(__file__)
+    from env.config import JOINT_CONTROL_MODES
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--number", type=int, default=5, help="Number of objects")
     parser.add_argument("--seed", type=int, default=None)
@@ -299,6 +302,12 @@ def main() -> int:
     parser.add_argument(
         "--ros", action=argparse.BooleanOptionalAction, default=True
     )
+    parser.add_argument(
+        "--control-mode",
+        choices=JOINT_CONTROL_MODES,
+        default="pd",
+        help="Joint controller used when ROS is enabled: native PD or MIT control",
+    )
     args, kit_args = parser.parse_known_args()
     if args.number < 0:
         parser.error("--number cannot be negative")
@@ -314,7 +323,6 @@ def main() -> int:
         if value is not None and value[0] >= value[1]:
             parser.error(f"{option} MIN must be less than MAX")
 
-    bootstrap_repo_path(__file__)
     from env.config import ENV_FOLDER_DIR, OUTPUT_USDA, PHYSICS_DT, RENDER_DT
     from env.create_ycb_urdf import (
         DEFAULT_YCB_FOLDER,
@@ -393,7 +401,9 @@ def main() -> int:
                 from scripts.simulation_utils import build_ros2_interface
             except ModuleNotFoundError:
                 from simulation_utils import build_ros2_interface
-            build_ros2_interface()
+            # Use the same selectable motor semantics as run_simulation_sync.py.
+            build_ros2_interface(control_mode=args.control_mode)
+            print(f"[run_simulation_obj] Joint control mode: {args.control_mode}")
 
         for _ in range(10):
             simulation_app.update()

@@ -4,22 +4,36 @@ import argparse
 
 from scripts.simulation_utils import (
     append_internal_ros_libs_from_isaacsim_path,
+    build_ros2_interface,
     bootstrap_repo_path,
     create_simulation_app,
     enable_ros2_bridge,
     prefer_internal_ros_libraries,
     wait_for_stage_load,
-    build_ros2_interface
 )
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run the Isaac Sim scene with ROS 2 bridge graphs.")
-    parser.add_argument("--headless", action="store_true", help="Launch Isaac Sim without a viewport.")
-    parser.add_argument("--fps", type=float, default=60.0, help="Target wall-clock frame rate.")
+    bootstrap_repo_path(__file__)
+    from env.config import JOINT_CONTROL_MODES
+
+    parser = argparse.ArgumentParser(
+        description="Run the Isaac Sim scene with ROS 2 bridge graphs."
+    )
+    parser.add_argument(
+        "--headless", action="store_true", help="Launch Isaac Sim without a viewport."
+    )
+    parser.add_argument(
+        "--fps", type=float, default=60.0, help="Target wall-clock frame rate."
+    )
+    parser.add_argument(
+        "--control-mode",
+        choices=JOINT_CONTROL_MODES,
+        default="pd",
+        help="Joint controller: native PD (default) or MIT PD plus feed-forward torque.",
+    )
     args, kit_args = parser.parse_known_args()
 
-    bootstrap_repo_path(__file__)
     prefer_internal_ros_libraries()
     append_internal_ros_libs_from_isaacsim_path()
 
@@ -46,7 +60,9 @@ def main() -> int:
         world = World(physics_dt=PHYSICS_DT, rendering_dt=RENDER_DT)
         world.reset()
 
-        build_ros2_interface()
+        # Build a command graph matching the selected motor-control semantics.
+        build_ros2_interface(control_mode=args.control_mode)
+        print(f"[run_simulation_sync] Joint control mode: {args.control_mode}")
         # joint_state_splitter = JointStateSplitter()
 
         for _ in range(10):
