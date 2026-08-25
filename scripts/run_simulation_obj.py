@@ -20,6 +20,7 @@ try:
         enable_collision_viewer,
         enable_ros2_bridge,
         prefer_internal_ros_libraries,
+        ViewportStatsOverlay,
         wait_for_stage_load,
     )
 except ModuleNotFoundError:
@@ -30,6 +31,7 @@ except ModuleNotFoundError:
         enable_collision_viewer,
         enable_ros2_bridge,
         prefer_internal_ros_libraries,
+        ViewportStatsOverlay,
         wait_for_stage_load,
     )
 
@@ -347,6 +349,7 @@ def main() -> int:
     prefer_internal_ros_libraries()
     append_internal_ros_libs_from_isaacsim_path()
     simulation_app = create_simulation_app(args.headless)
+    stats_overlay = None
 
     enable_collision_viewer(simulation_app)
 
@@ -407,6 +410,7 @@ def main() -> int:
 
         for _ in range(10):
             simulation_app.update()
+        stats_overlay = ViewportStatsOverlay(enabled=not args.headless)
         timeline = omni.timeline.get_timeline_interface()
         timeline.play()
         steps = 0
@@ -416,11 +420,14 @@ def main() -> int:
         ):
             frame_start = time.perf_counter()
             world.step(render=True)
+            stats_overlay.update(world.current_time)
             steps += 1
             remaining = target_frame_time - (time.perf_counter() - frame_start)
             # if remaining > 0.0:
             #     time.sleep(remaining)
     finally:
+        if stats_overlay is not None:
+            stats_overlay.destroy()
         try:
             import omni.timeline
 

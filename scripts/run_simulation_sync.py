@@ -9,6 +9,7 @@ from scripts.simulation_utils import (
     create_simulation_app,
     enable_ros2_bridge,
     prefer_internal_ros_libraries,
+    ViewportStatsOverlay,
     wait_for_stage_load,
 )
 
@@ -41,6 +42,7 @@ def main() -> int:
 
     simulation_app = create_simulation_app(args.headless)
     joint_state_splitter = None
+    stats_overlay = None
     try:
         if kit_args:
             print(f"[run_simulation_sync] Passing through Isaac Kit args: {' '.join(kit_args)}")
@@ -67,6 +69,7 @@ def main() -> int:
 
         for _ in range(10):
             simulation_app.update()
+        stats_overlay = ViewportStatsOverlay(enabled=not args.headless)
 
         target_frame_dt = 1.0 / max(1.0, args.fps)
 
@@ -76,12 +79,15 @@ def main() -> int:
         while simulation_app.is_running():
             # frame_start = time.perf_counter()
             world.step(render=True)
+            stats_overlay.update(world.current_time)
             # joint_state_splitter.spin_once()
             # elapsed = time.perf_counter() - frame_start
             # sleep_time = target_frame_dt - elapsed
             # if sleep_time > 0:
             #     time.sleep(sleep_time)
     finally:
+        if stats_overlay is not None:
+            stats_overlay.destroy()
         if joint_state_splitter is not None:
             joint_state_splitter.close()
 

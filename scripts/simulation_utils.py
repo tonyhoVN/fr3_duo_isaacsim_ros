@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 import os
 import sys
+import time
+from collections import deque
 from functools import lru_cache
 from pathlib import Path
 
@@ -59,6 +61,113 @@ def create_simulation_app(headless: bool):
     from isaacsim.simulation_app import SimulationApp
 
     return SimulationApp({"headless": headless})
+
+
+class SimulationRateTracker:
+    """Measure rendered FPS and simulation-time progress over a rolling window."""
+
+    def __init__(self, window_seconds: float = 1.0) -> None:
+        if window_seconds <= 0.0:
+            raise ValueError("window_seconds must be positive")
+        self._window_seconds = window_seconds
+        self._samples: deque[tuple[float, float]] = deque()
+
+    def sample(
+        self, simulation_time: float, wall_time: float | None = None
+    ) -> tuple[float, float] | None:
+        """Record one rendered frame and return (FPS, real-time factor)."""
+        now = time.perf_counter() if wall_time is None else wall_time
+        if self._samples and (
+            now <= self._samples[-1][0]
+            or simulation_time < self._samples[-1][1]
+        ):
+            self._samples.clear()
+        self._samples.append((now, simulation_time))
+
+        # Keep enough samples to cover the requested averaging interval.
+        cutoff = now - self._window_seconds
+        while len(self._samples) > 2 and self._samples[1][0] <= cutoff:
+            self._samples.popleft()
+        if len(self._samples) < 2:
+            return None
+
+        wall_delta = now - self._samples[0][0]
+        if wall_delta <= 0.0:
+            return None
+        simulation_delta = simulation_time - self._samples[0][1]
+        fps = (len(self._samples) - 1) / wall_delta
+        return fps, max(0.0, simulation_delta / wall_delta)
+
+
+class ViewportStatsOverlay:
+    """Display rendered FPS and real-time factor in the active viewport."""
+
+    def __init__(self, enabled: bool = True) -> None:
+        self._frame = None
+        self._fps_label = None
+        self._rtf_label = None
+        self._tracker = SimulationRateTracker()
+        self._last_text_update = 0.0
+        if not enabled:
+            return
+
+        import omni.ui as ui
+        from omni.kit.viewport.utility import get_active_viewport_window
+
+        viewport_window = get_active_viewport_window()
+        if viewport_window is None:
+            print("[simulation_stats] Active viewport is unavailable")
+            return
+
+        self._frame = viewport_window.get_frame("dual_manipulation_simulation_stats")
+        self._frame.visible = True
+        with self._frame:
+            with ui.Placer(offset_x=12, offset_y=52):
+                with ui.ZStack(width=190, height=62):
+                    ui.Rectangle(
+                        style={
+                            "background_color": 0xCC202020,
+                            "border_color": 0xFF707070,
+                            "border_width": 1,
+                            "border_radius": 4,
+                        }
+                    )
+                    with ui.VStack(spacing=2):
+                        ui.Spacer(height=7)
+                        self._fps_label = ui.Label(
+                            "  FPS: measuring...",
+                            height=20,
+                            style={"color": 0xFFFFFFFF, "font_size": 15},
+                        )
+                        self._rtf_label = ui.Label(
+                            "  Real-time factor: measuring...",
+                            height=20,
+                            style={"color": 0xFFFFFFFF, "font_size": 15},
+                        )
+
+    def update(self, simulation_time: float) -> None:
+        """Sample one rendered frame and refresh the HUD at a low UI rate."""
+        now = time.perf_counter()
+        rates = self._tracker.sample(float(simulation_time), now)
+        if (
+            rates is None
+            or self._fps_label is None
+            or self._rtf_label is None
+            or now - self._last_text_update < 0.2
+        ):
+            return
+        fps, real_time_factor = rates
+        self._fps_label.text = f"  FPS: {fps:6.1f}"
+        self._rtf_label.text = f"  Real-time factor: {real_time_factor:5.2f}x"
+        self._last_text_update = now
+
+    def destroy(self) -> None:
+        """Hide the overlay before the application shuts down."""
+        if self._frame is not None:
+            self._frame.visible = False
+        self._frame = None
+        self._fps_label = None
+        self._rtf_label = None
 
 
 def enable_ros2_bridge(simulation_app) -> None:

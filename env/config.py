@@ -55,7 +55,7 @@ ROS_PYTHON_PATHS = (
 )
 
 ### Simulation ###
-PHYSICS_DT = 1.0/1000.0
+PHYSICS_DT = 1.0/200.0
 RENDER_DT = 1.0/60.0
 JOINT_CONTROL_MODES = ("pd", "mit")
 
