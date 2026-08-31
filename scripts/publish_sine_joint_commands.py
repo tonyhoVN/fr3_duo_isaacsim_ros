@@ -93,7 +93,7 @@ def main() -> int:
     parser.add_argument("--topic", default="/isaac_joint_commands")
     parser.add_argument("--urdf", type=Path, default=DEFAULT_URDF)
     parser.add_argument("--srdf", type=Path, default=DEFAULT_SRDF)
-    parser.add_argument("--rate", type=float, default=50.0, help="Publish rate in Hz")
+    parser.add_argument("--rate", type=float, default=200.0, help="Publish rate in Hz")
     parser.add_argument(
         "--frequency", type=float, default=0.1, help="Sine frequency in Hz"
     )

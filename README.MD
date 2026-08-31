@@ -77,11 +77,40 @@ MIT mode uses the stiffness and damping already configured on each USD joint as
 same length; `effort` is the feed-forward torque (or force for prismatic joints).
 The resulting effort is clamped to each joint's configured maximum force.
 
+Joint commands are consumed from `/isaac_joint_commands`, and measured joint
+states are published on `/isaac_joint_states`. Both graph paths execute on every
+physics step (200 Hz by default), independently of the viewport render rate.
+The ROS `/clock` publisher uses the same physics-step trigger and rate.
+
+### Change joint gains while running
+
+Both PD and MIT modes expose `/set_isaac_joint_gains` with the standard
+`rcl_interfaces/srv/SetParametersAtomically` service type. Parameter names use
+`<joint_name>.kp` or `<joint_name>.kd`; numeric values must be finite and
+nonnegative. A request is validated completely before any gain is changed.
+
+For example, update both gains of the left arm's first joint:
+
+```bash
+ros2 service call /set_isaac_joint_gains \
+  rcl_interfaces/srv/SetParametersAtomically "{
+    parameters: [
+      {name: 'left_fr3_joint1.kp', value: {type: 3, double_value: 600.0}},
+      {name: 'left_fr3_joint1.kd', value: {type: 3, double_value: 40.0}}
+    ]
+  }"
+```
+
+ROS parameter value type `3` means `double`. A request may update one gain, both
+gains, or gains for several joints. In PD mode the service changes the native
+PhysX drive gains. In MIT mode it changes the gain snapshot read by the
+controller on every physics step.
+
 For example, continuously hold one revolute joint at zero position and velocity
 while adding `0.5 Nm` feed-forward torque:
 
 ```bash
-ros2 topic pub --rate 100 /isaac_joint_commands sensor_msgs/msg/JointState "{
+ros2 topic pub --rate 200 /isaac_joint_commands sensor_msgs/msg/JointState "{
   name: ['left_fr3_joint1'],
   position: [0.0],
   velocity: [0.0],

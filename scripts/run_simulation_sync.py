@@ -6,6 +6,7 @@ from scripts.simulation_utils import (
     append_internal_ros_libs_from_isaacsim_path,
     build_ros2_interface,
     bootstrap_repo_path,
+    configure_independent_physics_rate,
     create_simulation_app,
     enable_ros2_bridge,
     prefer_internal_ros_libraries,
@@ -42,6 +43,7 @@ def main() -> int:
 
     simulation_app = create_simulation_app(args.headless)
     joint_state_splitter = None
+    joint_gain_service = None
     stats_overlay = None
     try:
         if kit_args:
@@ -61,9 +63,16 @@ def main() -> int:
 
         world = World(physics_dt=PHYSICS_DT, rendering_dt=RENDER_DT)
         world.reset()
+        maximum_substeps = configure_independent_physics_rate(
+            world, PHYSICS_DT, RENDER_DT
+        )
+        print(
+            f"[run_simulation_sync] Physics: {1.0 / PHYSICS_DT:g} Hz; "
+            f"render: {1.0 / RENDER_DT:g} Hz; max substeps: {maximum_substeps}"
+        )
 
         # Build a command graph matching the selected motor-control semantics.
-        build_ros2_interface(control_mode=args.control_mode)
+        joint_gain_service = build_ros2_interface(control_mode=args.control_mode)
         print(f"[run_simulation_sync] Joint control mode: {args.control_mode}")
         # joint_state_splitter = JointStateSplitter()
 
@@ -78,6 +87,7 @@ def main() -> int:
 
         while simulation_app.is_running():
             # frame_start = time.perf_counter()
+            joint_gain_service.spin_once()
             world.step(render=True)
             stats_overlay.update(world.current_time)
             # joint_state_splitter.spin_once()
@@ -86,6 +96,8 @@ def main() -> int:
             # if sleep_time > 0:
             #     time.sleep(sleep_time)
     finally:
+        if joint_gain_service is not None:
+            joint_gain_service.close()
         if stats_overlay is not None:
             stats_overlay.destroy()
         if joint_state_splitter is not None:

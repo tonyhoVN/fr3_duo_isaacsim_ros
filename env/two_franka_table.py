@@ -215,7 +215,7 @@ def build_stage(output_path: str = OUTPUT_USDA) -> Usd.Stage:
 
     # Rail
     rail_prim = UsdGeom.Xform.Define(stage, RAIL_LINK).GetPrim()
-    set_translate(rail_prim, (0.0, 0.0, 1.03))
+    set_translate(rail_prim, (0.0, 0.0, 1.0))
     UsdPhysics.RigidBodyAPI.Apply(rail_prim)
     set_inertial_properties(rail_prim, **RAIL_LINK_INERTIAL)
     UsdPhysics.ArticulationRootAPI.Apply(rail_prim)
@@ -227,14 +227,14 @@ def build_stage(output_path: str = OUTPUT_USDA) -> Usd.Stage:
 
     rail_fixed = UsdPhysics.FixedJoint.Define(stage, f"{RAIL_LINK}/RailFixedJoint")
     rail_fixed.CreateBody1Rel().SetTargets([Sdf.Path(RAIL_LINK)])
-    rail_fixed.CreateLocalPos0Attr(Gf.Vec3f(0.0, 0.0, 1.03))
+    rail_fixed.CreateLocalPos0Attr(Gf.Vec3f(0.0, 0.0, 1.0))
     rail_fixed.CreateLocalPos1Attr(Gf.Vec3f(0.0, 0.0, 0.0))
     rail_fixed.CreateLocalRot0Attr(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
     rail_fixed.CreateLocalRot1Attr(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
 
     # Moving base
     base_system = UsdGeom.Xform.Define(stage, BASE_SYSTEM).GetPrim()
-    set_translate(base_system, (0.0, 0.0, 1.03))
+    set_translate(base_system, (0.0, 0.0, 1.0))
 
     base_prim = UsdGeom.Xform.Define(stage, BASE_LINK).GetPrim()
     UsdPhysics.RigidBodyAPI.Apply(base_prim)

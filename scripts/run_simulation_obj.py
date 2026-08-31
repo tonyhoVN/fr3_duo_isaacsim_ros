@@ -16,6 +16,7 @@ try:
     from scripts.simulation_utils import (
         append_internal_ros_libs_from_isaacsim_path,
         bootstrap_repo_path,
+        configure_independent_physics_rate,
         create_simulation_app,
         enable_collision_viewer,
         enable_ros2_bridge,
@@ -27,6 +28,7 @@ except ModuleNotFoundError:
     from simulation_utils import (  # type: ignore[no-redef]
         append_internal_ros_libs_from_isaacsim_path,
         bootstrap_repo_path,
+        configure_independent_physics_rate,
         create_simulation_app,
         enable_collision_viewer,
         enable_ros2_bridge,
@@ -350,6 +352,7 @@ def main() -> int:
     append_internal_ros_libs_from_isaacsim_path()
     simulation_app = create_simulation_app(args.headless)
     stats_overlay = None
+    joint_gain_service = None
 
     enable_collision_viewer(simulation_app)
 
@@ -379,6 +382,7 @@ def main() -> int:
         if stage is None:
             raise RuntimeError(f"Failed to open scene: {OUTPUT_USDA}")
 
+        # Spawn objects
         area = _table_bounds(stage, args.margin, args.fallback_table_height)
         if args.x_range is not None:
             area = replace(area, x_min=args.x_range[0], x_max=args.x_range[1])
@@ -397,17 +401,26 @@ def main() -> int:
             dynamic_friction=args.dynamic_friction,
         )
 
+        # Create simulation world
         world = World(physics_dt=PHYSICS_DT, rendering_dt=RENDER_DT)
         world.reset()
+        maximum_substeps = configure_independent_physics_rate(world, PHYSICS_DT, RENDER_DT)
+
+        print(
+            f"[run_simulation_obj] Physics: {1.0 / PHYSICS_DT:g} Hz; "
+            f"render: {1.0 / RENDER_DT:g} Hz; max substeps: {maximum_substeps}"
+        )
+
         if args.ros:
             try:
                 from scripts.simulation_utils import build_ros2_interface
             except ModuleNotFoundError:
                 from simulation_utils import build_ros2_interface
             # Use the same selectable motor semantics as run_simulation_sync.py.
-            build_ros2_interface(control_mode=args.control_mode)
+            joint_gain_service = build_ros2_interface(control_mode=args.control_mode)
             print(f"[run_simulation_obj] Joint control mode: {args.control_mode}")
 
+        # Run some initial steps
         for _ in range(10):
             simulation_app.update()
         stats_overlay = ViewportStatsOverlay(enabled=not args.headless)
@@ -415,10 +428,14 @@ def main() -> int:
         timeline.play()
         steps = 0
         target_frame_time = 1.0 / max(args.fps, 1.0)
+
+        # Main loop
         while simulation_app.is_running() and (
             args.max_steps == 0 or steps < args.max_steps
         ):
             frame_start = time.perf_counter()
+            if joint_gain_service is not None:
+                joint_gain_service.spin_once() # Update joint Kp, Kd
             world.step(render=True)
             stats_overlay.update(world.current_time)
             steps += 1
@@ -426,6 +443,8 @@ def main() -> int:
             # if remaining > 0.0:
             #     time.sleep(remaining)
     finally:
+        if joint_gain_service is not None:
+            joint_gain_service.close()
         if stats_overlay is not None:
             stats_overlay.destroy()
         try:

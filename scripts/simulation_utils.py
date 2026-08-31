@@ -57,10 +57,42 @@ def append_internal_ros_libs_from_isaacsim_path() -> None:
         os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(existing)
 
 
+def _append_internal_rclpy_path() -> None:
+    """Expose bundled rclpy after the ROS bridge has finished initializing."""
+    configured_root = os.environ.get("ISAACSIM_PATH") or os.environ.get(
+        "isaac_sim_package_path"
+    )
+    if configured_root:
+        root = Path(configured_root)
+    else:
+        executable = Path(sys.executable).resolve()
+        root = executable.parents[3] if len(executable.parents) > 3 else Path()
+    bundled_rclpy = root / "exts/isaacsim.ros2.core/humble/rclpy"
+    if bundled_rclpy.is_dir() and str(bundled_rclpy) not in sys.path:
+        sys.path.insert(0, str(bundled_rclpy))
+
+
 def create_simulation_app(headless: bool):
     from isaacsim.simulation_app import SimulationApp
 
     return SimulationApp({"headless": headless})
+
+
+def configure_independent_physics_rate(
+    world, physics_dt: float, rendering_dt: float
+) -> int:
+    """Keep fixed-rate physics able to catch up independently of rendering."""
+    if physics_dt <= 0.0 or rendering_dt <= 0.0:
+        raise ValueError("physics_dt and rendering_dt must be positive")
+
+    import carb
+
+    # Non-divisible rates need the ceiling so, for example, 200/60 can use
+    # three or four physics steps per rendered frame instead of being capped at three.
+    maximum_substeps = max(1, math.ceil(rendering_dt / physics_dt))
+    carb.settings.get_settings().set_bool("/app/player/useFixedTimeStepping", True)
+    world.get_physics_context().set_physics_dt(physics_dt, maximum_substeps)
+    return maximum_substeps
 
 
 class SimulationRateTracker:
@@ -335,8 +367,9 @@ def create_camera_graph(graph_path: str, camera_prim_path: str, topic_prefix: st
                         "ComputeCameraTF.inputs:parentPrim",
                         [usdrt.Sdf.Path(camera_config["parent_prim_path"])],
                     ),
-                    ("RGBPublish.inputs:topicName", f"{topic_prefix}/color/image_raw"),
-                    ("RGBPublish.inputs:type", "rgb"),
+                    ("RGBPublish.inputs:topicName", f"{topic_prefix}/color/image_raw/compressed"),
+                    ("RGBPublish.inputs:type", "rgb_h264"),
+                    ("RGBPublish.inputs:queueSize", 2),
                     ("RGBPublish.inputs:frameId", camera_config["frame_id"]),
                     ("RGBPublish.inputs:resetSimulationTimeOnStop", True),
                     (
@@ -344,6 +377,7 @@ def create_camera_graph(graph_path: str, camera_prim_path: str, topic_prefix: st
                         f"{topic_prefix}/aligned_depth_to_color/image_raw",
                     ),
                     ("DepthPublish.inputs:type", "depth"),
+                    ("RGBPublish.inputs:queueSize", 2),
                     ("DepthPublish.inputs:frameId", camera_config["frame_id"]),
                     ("DepthPublish.inputs:resetSimulationTimeOnStop", True),
                     (
@@ -381,16 +415,16 @@ def create_camera_graph(graph_path: str, camera_prim_path: str, topic_prefix: st
         # Set camera tick rate
         camera_prim = prim_utils.get_prim_at_path(camera_prim_path)
         camera_prim.ApplyAPI("OmniSensorAPI")
-        camera_prim.GetAttribute("omni:sensor:tickRate").Set(20)
+        camera_prim.GetAttribute("omni:sensor:tickRate").Set(15)
     
     except Exception as e:
         print(e)
 
 
-def _prepare_mit_joint_drives(
-    robot_root_path: str,
+def _collect_joint_drive_gains(
+    robot_root_path: str, disable_native_drives: bool = False
 ) -> dict[str, tuple[float, float, float | None]]:
-    """Capture drive gains and disable native drives for effort-only MIT control."""
+    """Read gains and optionally disable native drives for MIT effort control."""
     import omni.usd
 
     stage = omni.usd.get_context().get_stage()
@@ -418,9 +452,10 @@ def _prepare_mit_joint_drives(
             max_force = max_force_value if math.isfinite(max_force_value) else None
             gains[prim.GetName()] = (kp, kd, max_force)
 
-            # MIT torque is computed explicitly, so native PD gains must be off.
-            stiffness.Set(0.0)
-            damping.Set(0.0)
+            if disable_native_drives:
+                # MIT torque is explicit, so native PD gains must be off.
+                stiffness.Set(0.0)
+                damping.Set(0.0)
             break
 
     if not gains:
@@ -428,12 +463,27 @@ def _prepare_mit_joint_drives(
     return gains
 
 
+def _prepare_mit_joint_drives(
+    robot_root_path: str,
+) -> dict[str, tuple[float, float, float | None]]:
+    """Capture drive gains and disable native drives for effort-only MIT control."""
+    return _collect_joint_drive_gains(robot_root_path, disable_native_drives=True)
+
+
+def _prepare_pd_joint_gains(
+    robot_root_path: str,
+) -> dict[str, tuple[float, float, float | None]]:
+    """Capture the initial native PD gains used by the runtime service."""
+    return _collect_joint_drive_gains(robot_root_path)
+
+
 def _make_mit_controller_script(
     gains: dict[str, tuple[float, float, float | None]],
 ) -> str:
-    """Build the ScriptNode program implementing fixed-gain MIT control."""
+    """Build the ScriptNode program implementing runtime-adjustable MIT control."""
+    force_limits = {name: values[2] for name, values in gains.items()}
     template = """
-GAINS = __GAINS__
+FORCE_LIMITS = __FORCE_LIMITS__
 
 def compute(db):
     names = [str(name) for name in db.inputs.jointNames]
@@ -455,15 +505,24 @@ def compute(db):
             db.inputs.measuredVelocities,
         )
     }
+    gains = {
+        str(name): (float(kp), float(kd))
+        for name, kp, kd in zip(
+            db.inputs.gainJointNames,
+            db.inputs.proportionalGains,
+            db.inputs.derivativeGains,
+        )
+    }
     output_names = []
     output_efforts = []
     for name, q_des, v_des, torque_ff in zip(
         names, positions, velocities, feedforward
     ):
-        if name not in measured or name not in GAINS:
+        if name not in measured or name not in gains:
             continue
         q, velocity = measured[name]
-        kp, kd, max_force = GAINS[name]
+        kp, kd = gains[name]
+        max_force = FORCE_LIMITS.get(name)
         torque = kp * (float(q_des) - q)
         torque += kd * (float(v_des) - velocity) + float(torque_ff)
 
@@ -476,36 +535,215 @@ def compute(db):
     db.outputs.jointNames = output_names
     db.outputs.effortCommand = output_efforts
 """
-    return template.replace("__GAINS__", repr(gains))
+    return template.replace("__FORCE_LIMITS__", repr(force_limits))
+
+
+class JointGainService:
+    """Apply atomic runtime Kp/Kd updates from a standard ROS 2 service."""
+
+    def __init__(
+        self,
+        control_mode: str,
+        robot_root_path: str,
+        gains: dict[str, tuple[float, float, float | None]],
+    ) -> None:
+        _append_internal_rclpy_path()
+        import rclpy
+        from rcl_interfaces.srv import SetParametersAtomically
+        from env.config import JOINT_GAIN_SERVICE
+
+        self._rclpy = rclpy
+        self._control_mode = control_mode
+        self._robot_root_path = robot_root_path
+        self._joint_names = list(gains)
+        self._kp = {name: values[0] for name, values in gains.items()}
+        self._kd = {name: values[1] for name, values in gains.items()}
+        self._owns_context = not rclpy.ok()
+        if self._owns_context:
+            rclpy.init()
+        self._node = rclpy.create_node("isaac_joint_gain_server")
+        self._service = self._node.create_service(
+            SetParametersAtomically,
+            JOINT_GAIN_SERVICE,
+            self._handle_request,
+        )
+        print(
+            f"[joint_gain_service] Ready: {JOINT_GAIN_SERVICE} "
+            f"({control_mode}, {len(self._joint_names)} joints)"
+        )
+
+    @staticmethod
+    def _parameter_number(parameter) -> float:
+        """Read a ROS parameter value while rejecting nonnumeric types."""
+        from rcl_interfaces.msg import ParameterType
+
+        value = parameter.value
+        if value.type == ParameterType.PARAMETER_DOUBLE:
+            return float(value.double_value)
+        if value.type == ParameterType.PARAMETER_INTEGER:
+            return float(value.integer_value)
+        raise ValueError(f"{parameter.name!r} must be a double or integer")
+
+    def _parse_updates(self, parameters) -> dict[str, dict[str, float]]:
+        """Validate the complete request before changing any controller state."""
+        updates: dict[str, dict[str, float]] = {}
+        for parameter in parameters:
+            joint_name, separator, gain_name = parameter.name.rpartition(".")
+            if not separator or gain_name not in ("kp", "kd"):
+                raise ValueError(
+                    f"{parameter.name!r} must use the form '<joint_name>.kp' or "
+                    "'<joint_name>.kd'"
+                )
+            if joint_name not in self._kp:
+                raise ValueError(f"unknown joint {joint_name!r}")
+            value = self._parameter_number(parameter)
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError(f"{parameter.name!r} must be finite and nonnegative")
+            joint_updates = updates.setdefault(joint_name, {})
+            if gain_name in joint_updates:
+                raise ValueError(f"duplicate parameter {parameter.name!r}")
+            joint_updates[gain_name] = value
+        if not updates:
+            raise ValueError("at least one gain parameter is required")
+        return updates
+
+    def _set_pd_gains(self, updates: dict[str, dict[str, float]]) -> None:
+        """Write native PhysX drive gains, rolling back if an update fails."""
+        import omni.usd
+
+        stage = omni.usd.get_context().get_stage()
+        if stage is None:
+            raise RuntimeError("USD stage is unavailable")
+        attributes = {}
+        for prim in stage.Traverse():
+            if not str(prim.GetPath()).startswith(self._robot_root_path + "/"):
+                continue
+            if prim.GetName() not in updates:
+                continue
+            for drive_type in ("angular", "linear"):
+                prefix = f"drive:{drive_type}:physics"
+                stiffness = prim.GetAttribute(f"{prefix}:stiffness")
+                damping = prim.GetAttribute(f"{prefix}:damping")
+                if stiffness.IsValid() and damping.IsValid():
+                    attributes[prim.GetName()] = (stiffness, damping)
+                    break
+        missing = set(updates) - set(attributes)
+        if missing:
+            raise ValueError(f"no native drive found for {sorted(missing)}")
+
+        previous = {
+            name: (float(attrs[0].Get() or 0.0), float(attrs[1].Get() or 0.0))
+            for name, attrs in attributes.items()
+        }
+        try:
+            for name, change in updates.items():
+                stiffness, damping = attributes[name]
+                if "kp" in change:
+                    if not stiffness.Set(change["kp"]):
+                        raise RuntimeError(f"failed to set {name}.kp")
+                if "kd" in change:
+                    if not damping.Set(change["kd"]):
+                        raise RuntimeError(f"failed to set {name}.kd")
+        except Exception:
+            for name, (kp, kd) in previous.items():
+                attributes[name][0].Set(kp)
+                attributes[name][1].Set(kd)
+            raise
+
+    def _set_mit_gains(self, updates: dict[str, dict[str, float]]) -> None:
+        """Replace both ScriptNode gain arrays as one controller snapshot."""
+        import omni.graph.core as og
+
+        next_kp = dict(self._kp)
+        next_kd = dict(self._kd)
+        for name, change in updates.items():
+            next_kp[name] = change.get("kp", next_kp[name])
+            next_kd[name] = change.get("kd", next_kd[name])
+        kp_attribute = og.Controller.attribute(
+            "/ROS_Control_DualArm/MITController.inputs:proportionalGains"
+        )
+        kd_attribute = og.Controller.attribute(
+            "/ROS_Control_DualArm/MITController.inputs:derivativeGains"
+        )
+        try:
+            og.Controller.set(
+                kp_attribute, [next_kp[name] for name in self._joint_names]
+            )
+            og.Controller.set(
+                kd_attribute, [next_kd[name] for name in self._joint_names]
+            )
+        except Exception:
+            # Restore the previous complete snapshot before returning failure.
+            og.Controller.set(
+                kp_attribute, [self._kp[name] for name in self._joint_names]
+            )
+            og.Controller.set(
+                kd_attribute, [self._kd[name] for name in self._joint_names]
+            )
+            raise
+
+    def _handle_request(self, request, response):
+        """Validate and apply one atomic SetParameters request."""
+        try:
+            updates = self._parse_updates(request.parameters)
+            if self._control_mode == "pd":
+                self._set_pd_gains(updates)
+            else:
+                self._set_mit_gains(updates)
+            for name, change in updates.items():
+                self._kp[name] = change.get("kp", self._kp[name])
+                self._kd[name] = change.get("kd", self._kd[name])
+            response.result.successful = True
+            response.result.reason = f"updated {len(updates)} joint(s)"
+            print(f"[joint_gain_service] {response.result.reason}: {updates}")
+        except Exception as error:
+            response.result.successful = False
+            response.result.reason = str(error)
+            print(f"[joint_gain_service] Rejected request: {error}")
+        return response
+
+    def spin_once(self) -> None:
+        """Process pending requests without blocking simulation rendering."""
+        self._rclpy.spin_once(self._node, timeout_sec=0.0)
+
+    def close(self) -> None:
+        """Release the ROS node and the context it initialized."""
+        self._node.destroy_node()
+        if self._owns_context and self._rclpy.ok():
+            self._rclpy.shutdown()
 
 
 def create_ros_action_graph(
     articulation_root_path: str,
     control_mode: str = "pd",
     robot_root_path: str | None = None,
-) -> None:
+) -> JointGainService:
     """Create the ROS 2 action graph for joint state communication.
 
     Args:
         articulation_root_path: USD prim path for the active articulation root.
         control_mode: ``pd`` uses native position/velocity drives; ``mit``
             computes PD plus feed-forward torque and applies effort only.
-        robot_root_path: Root used to discover joint drives in MIT mode.
+        robot_root_path: Root used to discover drives for runtime gain updates.
     """
     import omni.graph.core as og
     import usdrt.Sdf
-    from env.config import JOINT_CONTROL_MODES
+    from env.config import (
+        JOINT_COMMAND_TOPIC,
+        JOINT_CONTROL_MODES,
+        JOINT_STATE_TOPIC,
+    )
 
     if control_mode not in JOINT_CONTROL_MODES:
         raise ValueError(
             f"Unknown joint control mode {control_mode!r}; expected {JOINT_CONTROL_MODES}"
         )
-    if control_mode == "mit" and robot_root_path is None:
-        raise ValueError("robot_root_path is required for MIT control")
-
-    RAW_JOINT_STATES_TOPIC = "/isaac_joint_states"
+    if robot_root_path is None:
+        raise ValueError("robot_root_path is required for runtime gain control")
 
     publish_name_mapper_script = """
+import omni.graph.core as og
+
 def compute(db):
     counts = {}
     mapped_names = []
@@ -529,6 +767,13 @@ def compute(db):
         mapped_names.append(name)
 
     db.outputs.jointNames = mapped_names
+    # The first physics event can arrive before the joint-state sensor is ready.
+    # Do not execute the ROS publisher until a complete sensor sample exists.
+    db.outputs.execOut = (
+        og.ExecutionAttributeState.ENABLED
+        if mapped_names
+        else og.ExecutionAttributeState.DISABLED
+    )
 """
 
     joint_name_mapper_script = """
@@ -576,12 +821,28 @@ def compute(db):
                 ("MITController.inputs:measuredJointNames", "token[]"),
                 ("MITController.inputs:measuredPositions", "double[]"),
                 ("MITController.inputs:measuredVelocities", "double[]"),
+                ("MITController.inputs:gainJointNames", "token[]"),
+                ("MITController.inputs:proportionalGains", "double[]"),
+                ("MITController.inputs:derivativeGains", "double[]"),
                 ("MITController.outputs:jointNames", "token[]"),
                 ("MITController.outputs:effortCommand", "double[]"),
             ]
         )
         controller_values.append(
             ("MITController.inputs:script", _make_mit_controller_script(mit_gains))
+        )
+        controller_values.extend(
+            [
+                ("MITController.inputs:gainJointNames", list(mit_gains)),
+                (
+                    "MITController.inputs:proportionalGains",
+                    [values[0] for values in mit_gains.values()],
+                ),
+                (
+                    "MITController.inputs:derivativeGains",
+                    [values[1] for values in mit_gains.values()],
+                ),
+            ]
         )
 
     if control_mode == "pd":
@@ -641,10 +902,13 @@ def compute(db):
 
     try:
         og.Controller.edit(
-            {"graph_path": "/ROS_Control_DualArm", "evaluator_name": "execution"},
+            {
+                "graph_path": "/ROS_Control_DualArm",
+                "pipeline_stage": og.GraphPipelineStage.GRAPH_PIPELINE_STAGE_ONDEMAND,
+            },
             {
                 og.Controller.Keys.CREATE_NODES: [
-                    ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
+                    ("OnPhysicsStep", "isaacsim.core.nodes.OnPhysicsStep"),
                     ("ReadSimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
                     ("ReadJointState", "isaacsim.sensors.physics.IsaacReadJointState"),
                     ("Context", "isaacsim.ros2.bridge.ROS2Context"),
@@ -661,7 +925,7 @@ def compute(db):
                     ("JointNameMapper.outputs:jointNames", "token[]"),
                 ] + controller_attributes,
                 og.Controller.Keys.CONNECT: [
-                    ("OnPlaybackTick.outputs:tick", "ReadJointState.inputs:execIn"),
+                    ("OnPhysicsStep.outputs:step", "ReadJointState.inputs:execIn"),
                     ("ReadJointState.outputs:execOut", "PublishNameMapper.inputs:execIn"),
                     ("ReadJointState.outputs:jointNames", "PublishNameMapper.inputs:jointNames"),
                     ("PublishNameMapper.outputs:execOut", "PublishJointState.inputs:execIn"),
@@ -672,7 +936,7 @@ def compute(db):
                     ("ReadJointState.outputs:jointDofTypes", "PublishJointState.inputs:jointDofTypes"),
                     ("ReadJointState.outputs:stageMetersPerUnit", "PublishJointState.inputs:stageMetersPerUnit"),
                     ("ReadJointState.outputs:sensorTime", "PublishJointState.inputs:sensorTime"),
-                    ("OnPlaybackTick.outputs:tick", "SubscribeJointState.inputs:execIn"),
+                    ("OnPhysicsStep.outputs:step", "SubscribeJointState.inputs:execIn"),
                     ("Context.outputs:context", "PublishJointState.inputs:context"),
                     ("Context.outputs:context", "SubscribeJointState.inputs:context"),
                     ("ReadSimTime.outputs:simulationTime", "PublishJointState.inputs:timeStamp"),
@@ -684,8 +948,8 @@ def compute(db):
                     ("PublishNameMapper.inputs:script", publish_name_mapper_script),
                     ("JointNameMapper.inputs:script", joint_name_mapper_script),
                     ("ArticulationController.inputs:robotPath", articulation_root_path),
-                    ("PublishJointState.inputs:topicName", RAW_JOINT_STATES_TOPIC),
-                    ("SubscribeJointState.inputs:topicName", "isaac_joint_commands"),
+                    ("PublishJointState.inputs:topicName", JOINT_STATE_TOPIC),
+                    ("SubscribeJointState.inputs:topicName", JOINT_COMMAND_TOPIC),
                 ] + controller_values,
             },
         )
@@ -694,21 +958,32 @@ def compute(db):
             f"Failed to create ROS joint graph in {control_mode!r} mode"
         ) from error
 
+    service_gains = (
+        mit_gains
+        if control_mode == "mit"
+        else _prepare_pd_joint_gains(robot_root_path)
+    )
+    return JointGainService(control_mode, robot_root_path, service_gains)
+
 
 def create_clock_graph(graph_path: str) -> None:
+    """Publish ROS simulation time once for every physics step."""
     import omni.graph.core as og
 
     og.Controller.edit(
-        {"graph_path": graph_path, "evaluator_name": "execution"},
+        {
+            "graph_path": graph_path,
+            "pipeline_stage": og.GraphPipelineStage.GRAPH_PIPELINE_STAGE_ONDEMAND,
+        },
         {
             og.Controller.Keys.CREATE_NODES: [
-                ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
+                ("OnPhysicsStep", "isaacsim.core.nodes.OnPhysicsStep"),
                 ("ReadSimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
                 ("Context", "isaacsim.ros2.bridge.ROS2Context"),
                 ("PublishClock", "isaacsim.ros2.bridge.ROS2PublishClock"),
             ],
             og.Controller.Keys.CONNECT: [
-                ("OnPlaybackTick.outputs:tick", "PublishClock.inputs:execIn"),
+                ("OnPhysicsStep.outputs:step", "PublishClock.inputs:execIn"),
                 ("ReadSimTime.outputs:simulationTime", "PublishClock.inputs:timeStamp"),
                 ("Context.outputs:context", "PublishClock.inputs:context"),
             ],
@@ -716,7 +991,7 @@ def create_clock_graph(graph_path: str) -> None:
     )
 
 
-def build_ros2_interface(control_mode: str = "pd") -> None:
+def build_ros2_interface(control_mode: str = "pd") -> JointGainService:
     from env.config import (
         DUAL_ARM,
         DUAL_ARM_GEOMETRY,
@@ -730,7 +1005,7 @@ def build_ros2_interface(control_mode: str = "pd") -> None:
     create_camera_graph("/ROS_Camera_RightHandeye", f"{RIGHT_HANDEYE}/RGBDCameraRight", "/right_handeye")
 
     create_clock_graph("/ROS_Clock")
-    create_ros_action_graph(DUAL_ARM_GEOMETRY, control_mode, DUAL_ARM)
+    return create_ros_action_graph(DUAL_ARM_GEOMETRY, control_mode, DUAL_ARM)
 
     # _create_control_graph(
     #     "/ROS_Control_LeftFranka",

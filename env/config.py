@@ -56,8 +56,11 @@ ROS_PYTHON_PATHS = (
 
 ### Simulation ###
 PHYSICS_DT = 1.0/200.0
-RENDER_DT = 1.0/60.0
+RENDER_DT = 1.0/30.0
 JOINT_CONTROL_MODES = ("pd", "mit")
+JOINT_COMMAND_TOPIC = "/isaac_joint_commands"
+JOINT_STATE_TOPIC = "/isaac_joint_states"
+JOINT_GAIN_SERVICE = "/set_isaac_joint_gains"
 
 ### URDF export joint limits ###
 SLIDER_URDF_LIMIT = {

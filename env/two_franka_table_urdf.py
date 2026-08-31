@@ -28,7 +28,7 @@ from env.config import (
     TWO_FRANKA_URDF_OUTPUT,
     WORLD,
 )
-from env.generate_urdf import generate_models
+# from env.generate_urdf import generate_models
 
 
 def set_translate(prim, xyz: tuple[float, float, float]) -> None:
@@ -144,15 +144,23 @@ def import_combined_urdf(urdf_path: Path, asset_dir: Path) -> Path:
 
     digest = hashlib.sha256(urdf_path.read_bytes()).hexdigest()[:12]
     import_dir = asset_dir / f"prismatic_fr3_duo_{digest}"
-    cached = sorted(
-        path
-        for pattern in ("*.usd", "*.usda", "*.usdc")
-        for path in import_dir.rglob(pattern)
-        if path.is_file()
-    )
-    if cached:
-        print(f"Using cached combined URDF asset: {cached[0]}")
-        return cached[0].resolve()
+    marker = import_dir / ".asset_path"
+
+    # Prefer the exact root path returned by the importer on an earlier run.
+    if marker.is_file():
+        cached = Path(marker.read_text(encoding="utf-8").strip())
+        if cached.is_file():
+            print(f"Using cached combined URDF asset: {cached}")
+            return cached.resolve()
+
+    # Adopt caches created before the root-path marker was introduced.
+    asset_name = urdf_path.stem
+    for extension in (".usd", ".usda", ".usdc"):
+        cached = import_dir / asset_name / f"{asset_name}{extension}"
+        if cached.is_file():
+            marker.write_text(str(cached.resolve()), encoding="utf-8")
+            print(f"Using cached combined URDF asset: {cached}")
+            return cached.resolve()
 
     import_dir.mkdir(parents=True, exist_ok=True)
     config = URDFImporterConfig(
@@ -173,6 +181,7 @@ def import_combined_urdf(urdf_path: Path, asset_dir: Path) -> Path:
     result = Path(URDFImporter(config).import_urdf()).resolve()
     if not result.is_file():
         raise RuntimeError(f"URDF importer did not create the expected asset: {result}")
+    marker.write_text(str(result), encoding="utf-8")
     print(f"Imported combined dual-FR3 asset: {result}")
     return result
 
@@ -299,11 +308,11 @@ def build_stage(
     import omni.usd
     from pxr import Gf, UsdGeom, UsdLux, UsdPhysics
 
-    urdf_path, srdf_path = generate_models(
-        urdf_output=PRISMATIC_FR3_DUO_URDF,
-        srdf_output=PRISMATIC_FR3_DUO_SRDF,
-    )
-    robot_asset = import_combined_urdf(urdf_path, asset_dir)
+    # urdf_path, srdf_path = generate_models(
+    #     urdf_output=PRISMATIC_FR3_DUO_URDF,
+    #     srdf_output=PRISMATIC_FR3_DUO_SRDF,
+    # )
+    robot_asset = import_combined_urdf(PRISMATIC_FR3_DUO_URDF, asset_dir)
 
     context = omni.usd.get_context()
     context.new_stage()
@@ -338,8 +347,8 @@ def build_stage(
     set_rotate_xyz(table, (0.0, 0.0, 90.0))
 
     robot = add_reference(stage, DUAL_ARM, str(robot_asset))
-    set_translate(robot, (0.0, 0.0, 1.03))
-    initialize_joints(stage, srdf_path)
+    set_translate(robot, (0.0, 0.0, 1.0))
+    initialize_joints(stage, PRISMATIC_FR3_DUO_SRDF)
 
     rail = _find_unique_prim(stage, DUAL_ARM, "rail_link", UsdPhysics.RigidBodyAPI)
     base = _find_unique_prim(stage, DUAL_ARM, "base_link", UsdPhysics.RigidBodyAPI)
@@ -382,8 +391,8 @@ def build_stage(
     if not stage.GetRootLayer().Export(str(output_path)):
         raise RuntimeError(f"Failed to export scene: {output_path}")
 
-    print(f"Generated URDF: {urdf_path}")
-    print(f"Generated SRDF: {srdf_path}")
+    print(f"Generated URDF: {PRISMATIC_FR3_DUO_URDF}")
+    print(f"Generated SRDF: {PRISMATIC_FR3_DUO_SRDF}")
     print(f"Exported Isaac Sim scene: {output_path}")
     print("Initial arm group state: ready")
     print(f"ROS 2 articulation target: {rail.GetPath()}")

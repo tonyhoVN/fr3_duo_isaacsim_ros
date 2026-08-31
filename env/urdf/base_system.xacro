@@ -39,11 +39,13 @@
           iyy="${base_inertial.inertia.yy}" iyz="${base_inertial.inertia.yz}" izz="${base_inertial.inertia.zz}"/>
       </inertial>
       <visual>
-        <geometry><box size="0.3 1.0 0.05"/></geometry>
+        <!-- <geometry><box size="0.3 1.0 0.05"/></geometry> -->
+        <geometry><box size="0.2 0.2 0.15"/></geometry>
         <material name="base_gray"><color rgba="0.35 0.35 0.38 1"/></material>
       </visual>
       <collision>
-        <geometry><box size="0.3 1.0 0.05"/></geometry>
+        <!-- <geometry><box size="0.3 1.0 0.05"/></geometry> -->
+        <geometry><box size="0.2 0.2 0.15"/></geometry>
       </collision>
     </link>
 
