@@ -424,12 +424,12 @@ def create_camera_graph(graph_path: str, camera_prim_path: str, topic_prefix: st
 def _collect_joint_drive_gains(
     robot_root_path: str, disable_native_drives: bool = False
 ) -> dict[str, tuple[float, float, float | None]]:
-    """Read gains and optionally disable native drives for MIT effort control."""
+    """Read gains and optionally disable native drives for effort control."""
     import omni.usd
 
     stage = omni.usd.get_context().get_stage()
     if stage is None:
-        raise RuntimeError("Cannot configure MIT control without an open USD stage")
+        raise RuntimeError("Cannot configure joint control without an open USD stage")
 
     gains: dict[str, tuple[float, float, float | None]] = {}
     for prim in stage.Traverse():
@@ -453,7 +453,7 @@ def _collect_joint_drive_gains(
             gains[prim.GetName()] = (kp, kd, max_force)
 
             if disable_native_drives:
-                # MIT torque is explicit, so native PD gains must be off.
+                # Explicit torque modes must not also receive native PD effort.
                 stiffness.Set(0.0)
                 damping.Set(0.0)
             break
@@ -531,6 +531,95 @@ def compute(db):
             torque = max(-max_force, min(max_force, torque))
         output_names.append(name)
         output_efforts.append(torque)
+
+    db.outputs.jointNames = output_names
+    db.outputs.effortCommand = output_efforts
+"""
+    return template.replace("__FORCE_LIMITS__", repr(force_limits))
+
+
+def _make_direct_force_g_compensation_script(
+    gains: dict[str, tuple[float, float, float | None]],
+) -> str:
+    """Build an effort controller with a native-PD startup hold."""
+    force_limits = {name: values[2] for name, values in gains.items()}
+    template = """
+from isaacsim.core.experimental.prims import Articulation
+import omni.usd
+
+FORCE_LIMITS = __FORCE_LIMITS__
+_ARTICULATION = None
+_DOF_INDICES = None
+_DIRECT_FORCE_ACTIVE = False
+
+def _clear_outputs(db):
+    db.outputs.jointNames = []
+    db.outputs.effortCommand = []
+
+def _disable_native_drives(robot_root_path):
+    stage = omni.usd.get_context().get_stage()
+    if stage is None:
+        raise RuntimeError("USD stage is unavailable")
+
+    # Switch every articulation drive from startup PD hold to direct effort.
+    for prim in stage.Traverse():
+        if not str(prim.GetPath()).startswith(robot_root_path + "/"):
+            continue
+        for drive_type in ("angular", "linear"):
+            prefix = f"drive:{drive_type}:physics"
+            stiffness = prim.GetAttribute(f"{prefix}:stiffness")
+            damping = prim.GetAttribute(f"{prefix}:damping")
+            if stiffness.IsValid() and damping.IsValid():
+                stiffness.Set(0.0)
+                damping.Set(0.0)
+                break
+
+def compute(db):
+    global _ARTICULATION, _DOF_INDICES, _DIRECT_FORCE_ACTIVE
+
+    names = [str(name) for name in db.inputs.jointNames]
+    commanded_efforts = list(db.inputs.effortCommand)
+
+    # This mode accepts only matching name and effort arrays.
+    if not names or len(names) != len(commanded_efforts):
+        _clear_outputs(db)
+        return
+
+    # Initialize the tensor articulation after physics has started.
+    if _ARTICULATION is None:
+        _ARTICULATION = Articulation(str(db.inputs.robotPath))
+    if not _ARTICULATION.is_physics_tensor_entity_valid():
+        _clear_outputs(db)
+        return
+    if _DOF_INDICES is None:
+        _DOF_INDICES = {
+            str(name): index for index, name in enumerate(_ARTICULATION.dof_names)
+        }
+
+    gravity_efforts = (
+        _ARTICULATION.get_dof_gravity_compensation_forces().numpy()[0]
+    )
+
+    # Switch only after gravity effort is available, avoiding an unpowered step.
+    if not _DIRECT_FORCE_ACTIVE:
+        _disable_native_drives(str(db.inputs.driveRootPath))
+        _DIRECT_FORCE_ACTIVE = True
+
+    output_names = []
+    output_efforts = []
+    for name, commanded_effort in zip(names, commanded_efforts):
+        dof_index = _DOF_INDICES.get(name)
+        if dof_index is None:
+            continue
+
+        # Limit only the incoming torque; gravity compensation is added afterward.
+        clipped_effort = float(commanded_effort)
+        max_force = FORCE_LIMITS.get(name)
+        if max_force is not None:
+            clipped_effort = max(-max_force, min(max_force, clipped_effort))
+        effort = clipped_effort + float(gravity_efforts[dof_index])
+        output_names.append(name)
+        output_efforts.append(effort)
 
     db.outputs.jointNames = output_names
     db.outputs.effortCommand = output_efforts
@@ -717,13 +806,14 @@ def create_ros_action_graph(
     articulation_root_path: str,
     control_mode: str = "pd",
     robot_root_path: str | None = None,
-) -> JointGainService:
+) -> JointGainService | None:
     """Create the ROS 2 action graph for joint state communication.
 
     Args:
         articulation_root_path: USD prim path for the active articulation root.
         control_mode: ``pd`` uses native position/velocity drives; ``mit``
-            computes PD plus feed-forward torque and applies effort only.
+            computes PD plus feed-forward torque; ``direct_force_g_compensation``
+            adds Isaac-computed gravity effort to the ROS effort command.
         robot_root_path: Root used to discover drives for runtime gain updates.
     """
     import omni.graph.core as og
@@ -844,6 +934,39 @@ def compute(db):
                 ),
             ]
         )
+    elif control_mode == "direct_force_g_compensation":
+        direct_force_gains = _collect_joint_drive_gains(
+            robot_root_path, disable_native_drives=False
+        )
+        controller_nodes.append(
+            ("DirectForceGravityController", "omni.graph.scriptnode.ScriptNode")
+        )
+        controller_attributes.extend(
+            [
+                ("DirectForceGravityController.inputs:jointNames", "token[]"),
+                ("DirectForceGravityController.inputs:effortCommand", "double[]"),
+                ("DirectForceGravityController.inputs:robotPath", "string"),
+                ("DirectForceGravityController.inputs:driveRootPath", "string"),
+                ("DirectForceGravityController.outputs:jointNames", "token[]"),
+                ("DirectForceGravityController.outputs:effortCommand", "double[]"),
+            ]
+        )
+        controller_values.extend(
+            [
+                (
+                    "DirectForceGravityController.inputs:script",
+                    _make_direct_force_g_compensation_script(direct_force_gains),
+                ),
+                (
+                    "DirectForceGravityController.inputs:robotPath",
+                    articulation_root_path,
+                ),
+                (
+                    "DirectForceGravityController.inputs:driveRootPath",
+                    robot_root_path,
+                ),
+            ]
+        )
 
     if control_mode == "pd":
         controller_connections = [
@@ -861,7 +984,7 @@ def compute(db):
                 "ArticulationController.inputs:velocityCommand",
             ),
         ]
-    else:
+    elif control_mode == "mit":
         controller_connections = [
             ("PublishNameMapper.outputs:execOut", "MITController.inputs:execIn"),
             ("JointNameMapper.outputs:jointNames", "MITController.inputs:jointNames"),
@@ -896,6 +1019,33 @@ def compute(db):
             ),
             (
                 "MITController.outputs:effortCommand",
+                "ArticulationController.inputs:effortCommand",
+            ),
+        ]
+    else:
+        controller_connections = [
+            (
+                "JointNameMapper.outputs:execOut",
+                "DirectForceGravityController.inputs:execIn",
+            ),
+            (
+                "JointNameMapper.outputs:jointNames",
+                "DirectForceGravityController.inputs:jointNames",
+            ),
+            (
+                "SubscribeJointState.outputs:effortCommand",
+                "DirectForceGravityController.inputs:effortCommand",
+            ),
+            (
+                "DirectForceGravityController.outputs:execOut",
+                "ArticulationController.inputs:execIn",
+            ),
+            (
+                "DirectForceGravityController.outputs:jointNames",
+                "ArticulationController.inputs:jointNames",
+            ),
+            (
+                "DirectForceGravityController.outputs:effortCommand",
                 "ArticulationController.inputs:effortCommand",
             ),
         ]
@@ -958,6 +1108,8 @@ def compute(db):
             f"Failed to create ROS joint graph in {control_mode!r} mode"
         ) from error
 
+    if control_mode == "direct_force_g_compensation":
+        return None
     service_gains = (
         mit_gains
         if control_mode == "mit"
@@ -991,7 +1143,7 @@ def create_clock_graph(graph_path: str) -> None:
     )
 
 
-def build_ros2_interface(control_mode: str = "pd") -> JointGainService:
+def build_ros2_interface(control_mode: str = "pd") -> JointGainService | None:
     from env.config import (
         DUAL_ARM,
         DUAL_ARM_GEOMETRY,

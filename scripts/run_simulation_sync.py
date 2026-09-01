@@ -32,7 +32,10 @@ def main() -> int:
         "--control-mode",
         choices=JOINT_CONTROL_MODES,
         default="pd",
-        help="Joint controller: native PD (default) or MIT PD plus feed-forward torque.",
+        help=(
+            "Joint controller: native PD (default), MIT PD plus feed-forward "
+            "torque, or direct force plus gravity compensation."
+        ),
     )
     args, kit_args = parser.parse_known_args()
 
@@ -87,7 +90,8 @@ def main() -> int:
 
         while simulation_app.is_running():
             # frame_start = time.perf_counter()
-            joint_gain_service.spin_once()
+            if joint_gain_service is not None:
+                joint_gain_service.spin_once()
             world.step(render=True)
             stats_overlay.update(world.current_time)
             # joint_state_splitter.spin_once()

@@ -310,7 +310,10 @@ def main() -> int:
         "--control-mode",
         choices=JOINT_CONTROL_MODES,
         default="pd",
-        help="Joint controller used when ROS is enabled: native PD or MIT control",
+        help=(
+            "Joint controller used when ROS is enabled: native PD, MIT, or "
+            "direct force plus gravity compensation"
+        ),
     )
     args, kit_args = parser.parse_known_args()
     if args.number < 0:

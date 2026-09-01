@@ -77,6 +77,34 @@ MIT mode uses the stiffness and damping already configured on each USD joint as
 same length; `effort` is the feed-forward torque (or force for prismatic joints).
 The resulting effort is clamped to each joint's configured maximum force.
 
+To command effort directly while Isaac Sim compensates gravity, use:
+
+```bash
+~/isaacsim/python.sh scripts/run_simulation_sync.py \
+  --control-mode direct_force_g_compensation
+```
+
+In `direct_force_g_compensation` mode, publish matching `name` and `effort`
+arrays. Position and velocity are ignored. On every physics step Isaac computes
+the gravity-compensation effort and applies
+`effort_final = clip(effort_ROS, -limit, limit) + effort_gravity`. Only the
+incoming ROS effort is clamped to the joint's configured force limit; gravity
+compensation is added after clipping. Native PD gains are disabled, and
+`/set_isaac_joint_gains` is not created in this mode. Before the first valid
+`name` and `effort` command, the native PD controller remains active to hold the
+robot's initial pose. The first valid effort command switches the articulation
+permanently to direct-force control for that simulation run.
+
+For example, send zero additional torque to one joint so it receives gravity
+compensation only:
+
+```bash
+ros2 topic pub --rate 200 /isaac_joint_commands sensor_msgs/msg/JointState "{
+  name: ['left_fr3_joint1'],
+  effort: [0.0]
+}"
+```
+
 Joint commands are consumed from `/isaac_joint_commands`, and measured joint
 states are published on `/isaac_joint_states`. Both graph paths execute on every
 physics step (200 Hz by default), independently of the viewport render rate.
