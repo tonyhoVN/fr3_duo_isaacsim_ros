@@ -422,7 +422,9 @@ def create_camera_graph(graph_path: str, camera_prim_path: str, topic_prefix: st
 
 
 def _collect_joint_drive_gains(
-    robot_root_path: str, disable_native_drives: bool = False
+    robot_root_path: str,
+    disable_native_drives: bool = False,
+    preserve_native_drive_joints: tuple[str, ...] = (),
 ) -> dict[str, tuple[float, float, float | None]]:
     """Read gains and optionally disable native drives for effort control."""
     import omni.usd
@@ -452,7 +454,10 @@ def _collect_joint_drive_gains(
             max_force = max_force_value if math.isfinite(max_force_value) else None
             gains[prim.GetName()] = (kp, kd, max_force)
 
-            if disable_native_drives:
+            if (
+                disable_native_drives
+                and prim.GetName() not in preserve_native_drive_joints
+            ):
                 # Explicit torque modes must not also receive native PD effort.
                 stiffness.Set(0.0)
                 damping.Set(0.0)
@@ -465,25 +470,25 @@ def _collect_joint_drive_gains(
 
 def _prepare_mit_joint_drives(
     robot_root_path: str,
+    native_pd_joint_names: tuple[str, ...] = (),
 ) -> dict[str, tuple[float, float, float | None]]:
-    """Capture drive gains and disable native drives for effort-only MIT control."""
-    return _collect_joint_drive_gains(robot_root_path, disable_native_drives=True)
-
-
-def _prepare_pd_joint_gains(
-    robot_root_path: str,
-) -> dict[str, tuple[float, float, float | None]]:
-    """Capture the initial native PD gains used by the runtime service."""
-    return _collect_joint_drive_gains(robot_root_path)
+    """Disable native drives except joints that must remain under PD control."""
+    return _collect_joint_drive_gains(
+        robot_root_path,
+        disable_native_drives=True,
+        preserve_native_drive_joints=native_pd_joint_names,
+    )
 
 
 def _make_mit_controller_script(
     gains: dict[str, tuple[float, float, float | None]],
+    native_pd_joint_names: tuple[str, ...] = (),
 ) -> str:
     """Build the ScriptNode program implementing runtime-adjustable MIT control."""
     force_limits = {name: values[2] for name, values in gains.items()}
     template = """
 FORCE_LIMITS = __FORCE_LIMITS__
+NATIVE_PD_JOINTS = __NATIVE_PD_JOINTS__
 
 def compute(db):
     names = [str(name) for name in db.inputs.jointNames]
@@ -523,8 +528,12 @@ def compute(db):
         q, velocity = measured[name]
         kp, kd = gains[name]
         max_force = FORCE_LIMITS.get(name)
-        torque = kp * (float(q_des) - q)
-        torque += kd * (float(v_des) - velocity) + float(torque_ff)
+        if name in NATIVE_PD_JOINTS:
+            # Native finger drives consume q_des/v_des; explicit effort stays zero.
+            torque = 0.0
+        else:
+            torque = kp * (float(q_des) - q)
+            torque += kd * (float(v_des) - velocity) + float(torque_ff)
 
         # Match the physical joint's configured effort/force limit.
         if max_force is not None:
@@ -535,11 +544,14 @@ def compute(db):
     db.outputs.jointNames = output_names
     db.outputs.effortCommand = output_efforts
 """
-    return template.replace("__FORCE_LIMITS__", repr(force_limits))
+    return template.replace("__FORCE_LIMITS__", repr(force_limits)).replace(
+        "__NATIVE_PD_JOINTS__", repr(native_pd_joint_names)
+    )
 
 
 def _make_direct_force_g_compensation_script(
     gains: dict[str, tuple[float, float, float | None]],
+    native_pd_joint_names: tuple[str, ...] = (),
 ) -> str:
     """Build an effort controller with a native-PD startup hold."""
     force_limits = {name: values[2] for name, values in gains.items()}
@@ -548,6 +560,7 @@ from isaacsim.core.experimental.prims import Articulation
 import omni.usd
 
 FORCE_LIMITS = __FORCE_LIMITS__
+NATIVE_PD_JOINTS = __NATIVE_PD_JOINTS__
 _ARTICULATION = None
 _DOF_INDICES = None
 _DIRECT_FORCE_ACTIVE = False
@@ -564,6 +577,8 @@ def _disable_native_drives(robot_root_path):
     # Switch every articulation drive from startup PD hold to direct effort.
     for prim in stage.Traverse():
         if not str(prim.GetPath()).startswith(robot_root_path + "/"):
+            continue
+        if str(prim.GetName()) in NATIVE_PD_JOINTS:
             continue
         for drive_type in ("angular", "linear"):
             prefix = f"drive:{drive_type}:physics"
@@ -600,8 +615,9 @@ def compute(db):
         _ARTICULATION.get_dof_gravity_compensation_forces().numpy()[0]
     )
 
-    # Switch only after gravity effort is available, avoiding an unpowered step.
-    if not _DIRECT_FORCE_ACTIVE:
+    # A gripper-only PD command must not switch the arm out of startup hold.
+    has_direct_force_command = any(name not in NATIVE_PD_JOINTS for name in names)
+    if not _DIRECT_FORCE_ACTIVE and has_direct_force_command:
         _disable_native_drives(str(db.inputs.driveRootPath))
         _DIRECT_FORCE_ACTIVE = True
 
@@ -612,19 +628,25 @@ def compute(db):
         if dof_index is None:
             continue
 
-        # Limit only the incoming torque; gravity compensation is added afterward.
-        clipped_effort = float(commanded_effort)
-        max_force = FORCE_LIMITS.get(name)
-        if max_force is not None:
-            clipped_effort = max(-max_force, min(max_force, clipped_effort))
-        effort = clipped_effort + float(gravity_efforts[dof_index])
+        if name in NATIVE_PD_JOINTS:
+            # Grippers remain native PD, without direct or gravity effort added.
+            effort = 0.0
+        else:
+            # Limit incoming torque before adding the gravity compensation term.
+            clipped_effort = float(commanded_effort)
+            max_force = FORCE_LIMITS.get(name)
+            if max_force is not None:
+                clipped_effort = max(-max_force, min(max_force, clipped_effort))
+            effort = clipped_effort + float(gravity_efforts[dof_index])
         output_names.append(name)
         output_efforts.append(effort)
 
     db.outputs.jointNames = output_names
     db.outputs.effortCommand = output_efforts
 """
-    return template.replace("__FORCE_LIMITS__", repr(force_limits))
+    return template.replace("__FORCE_LIMITS__", repr(force_limits)).replace(
+        "__NATIVE_PD_JOINTS__", repr(native_pd_joint_names)
+    )
 
 
 class JointGainService:
@@ -806,6 +828,7 @@ def create_ros_action_graph(
     articulation_root_path: str,
     control_mode: str = "pd",
     robot_root_path: str | None = None,
+    fixed_joint_names: tuple[str, ...] = (),
 ) -> JointGainService | None:
     """Create the ROS 2 action graph for joint state communication.
 
@@ -815,6 +838,7 @@ def create_ros_action_graph(
             computes PD plus feed-forward torque; ``direct_force_g_compensation``
             adds Isaac-computed gravity effort to the ROS effort command.
         robot_root_path: Root used to discover drives for runtime gain updates.
+        fixed_joint_names: Joints held at their startup targets by native PD.
     """
     import omni.graph.core as og
     import usdrt.Sdf
@@ -830,6 +854,18 @@ def create_ros_action_graph(
         )
     if robot_root_path is None:
         raise ValueError("robot_root_path is required for runtime gain control")
+
+    fixed_joint_names = tuple(dict.fromkeys(fixed_joint_names))
+    initial_gains = _collect_joint_drive_gains(robot_root_path)
+    unknown_fixed_joints = sorted(set(fixed_joint_names) - set(initial_gains))
+    if unknown_fixed_joints:
+        raise ValueError(f"Unknown fixed joints: {unknown_fixed_joints}")
+    gripper_joint_names = tuple(
+        name for name in initial_gains if "_finger_joint" in name
+    )
+    native_pd_joint_names = tuple(
+        dict.fromkeys((*fixed_joint_names, *gripper_joint_names))
+    )
 
     publish_name_mapper_script = """
 import omni.graph.core as og
@@ -867,6 +903,8 @@ def compute(db):
 """
 
     joint_name_mapper_script = """
+FIXED_JOINTS = __FIXED_JOINTS__
+
 def compute(db):
     mapping = {
         "slider": "base_slider_joint",
@@ -892,15 +930,33 @@ def compute(db):
         "right_panda_finger_joint1": "right_fr3_finger_joint1",
         "right_panda_finger_joint2": "right_fr3_finger_joint2",
     }
-    db.outputs.jointNames = [mapping.get(str(name), str(name)) for name in db.inputs.jointNames]
-"""
+    raw_names = [str(name) for name in db.inputs.jointNames]
+    mapped_names = [mapping.get(name, name) for name in raw_names]
+    kept_indices = [
+        index for index, name in enumerate(mapped_names) if name not in FIXED_JOINTS
+    ]
+
+    # Filter every populated command array with the same joint-name mask.
+    def filtered(values):
+        values = list(values)
+        if len(values) != len(raw_names):
+            return values
+        return [values[index] for index in kept_indices]
+
+    db.outputs.jointNames = [mapped_names[index] for index in kept_indices]
+    db.outputs.positionCommand = filtered(db.inputs.positionCommand)
+    db.outputs.velocityCommand = filtered(db.inputs.velocityCommand)
+    db.outputs.effortCommand = filtered(db.inputs.effortCommand)
+""".replace("__FIXED_JOINTS__", repr(fixed_joint_names))
 
     # Build the mode-specific command path while sharing ROS state publishing.
     controller_nodes = []
     controller_attributes = []
     controller_values = []
     if control_mode == "mit":
-        mit_gains = _prepare_mit_joint_drives(robot_root_path)
+        mit_gains = _prepare_mit_joint_drives(
+            robot_root_path, native_pd_joint_names
+        )
         controller_nodes.append(("MITController", "omni.graph.scriptnode.ScriptNode"))
         controller_attributes.extend(
             [
@@ -919,7 +975,10 @@ def compute(db):
             ]
         )
         controller_values.append(
-            ("MITController.inputs:script", _make_mit_controller_script(mit_gains))
+            (
+                "MITController.inputs:script",
+                _make_mit_controller_script(mit_gains, native_pd_joint_names),
+            )
         )
         controller_values.extend(
             [
@@ -955,7 +1014,9 @@ def compute(db):
             [
                 (
                     "DirectForceGravityController.inputs:script",
-                    _make_direct_force_g_compensation_script(direct_force_gains),
+                    _make_direct_force_g_compensation_script(
+                        direct_force_gains, native_pd_joint_names
+                    ),
                 ),
                 (
                     "DirectForceGravityController.inputs:robotPath",
@@ -976,11 +1037,11 @@ def compute(db):
                 "ArticulationController.inputs:jointNames",
             ),
             (
-                "SubscribeJointState.outputs:positionCommand",
+                "JointNameMapper.outputs:positionCommand",
                 "ArticulationController.inputs:positionCommand",
             ),
             (
-                "SubscribeJointState.outputs:velocityCommand",
+                "JointNameMapper.outputs:velocityCommand",
                 "ArticulationController.inputs:velocityCommand",
             ),
         ]
@@ -989,15 +1050,15 @@ def compute(db):
             ("PublishNameMapper.outputs:execOut", "MITController.inputs:execIn"),
             ("JointNameMapper.outputs:jointNames", "MITController.inputs:jointNames"),
             (
-                "SubscribeJointState.outputs:positionCommand",
+                "JointNameMapper.outputs:positionCommand",
                 "MITController.inputs:positionCommand",
             ),
             (
-                "SubscribeJointState.outputs:velocityCommand",
+                "JointNameMapper.outputs:velocityCommand",
                 "MITController.inputs:velocityCommand",
             ),
             (
-                "SubscribeJointState.outputs:effortCommand",
+                "JointNameMapper.outputs:effortCommand",
                 "MITController.inputs:effortCommand",
             ),
             (
@@ -1021,6 +1082,14 @@ def compute(db):
                 "MITController.outputs:effortCommand",
                 "ArticulationController.inputs:effortCommand",
             ),
+            (
+                "JointNameMapper.outputs:positionCommand",
+                "ArticulationController.inputs:positionCommand",
+            ),
+            (
+                "JointNameMapper.outputs:velocityCommand",
+                "ArticulationController.inputs:velocityCommand",
+            ),
         ]
     else:
         controller_connections = [
@@ -1033,7 +1102,7 @@ def compute(db):
                 "DirectForceGravityController.inputs:jointNames",
             ),
             (
-                "SubscribeJointState.outputs:effortCommand",
+                "JointNameMapper.outputs:effortCommand",
                 "DirectForceGravityController.inputs:effortCommand",
             ),
             (
@@ -1047,6 +1116,14 @@ def compute(db):
             (
                 "DirectForceGravityController.outputs:effortCommand",
                 "ArticulationController.inputs:effortCommand",
+            ),
+            (
+                "JointNameMapper.outputs:positionCommand",
+                "ArticulationController.inputs:positionCommand",
+            ),
+            (
+                "JointNameMapper.outputs:velocityCommand",
+                "ArticulationController.inputs:velocityCommand",
             ),
         ]
 
@@ -1062,6 +1139,7 @@ def compute(db):
                     ("ReadSimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
                     ("ReadJointState", "isaacsim.sensors.physics.IsaacReadJointState"),
                     ("Context", "isaacsim.ros2.bridge.ROS2Context"),
+                    ("PublishClock", "isaacsim.ros2.bridge.ROS2PublishClock"),
                     ("PublishJointState", "isaacsim.ros2.bridge.ROS2PublishJointState"),
                     ("PublishNameMapper", "omni.graph.scriptnode.ScriptNode"),
                     ("SubscribeJointState", "isaacsim.ros2.bridge.ROS2SubscribeJointState"),
@@ -1073,9 +1151,21 @@ def compute(db):
                     ("PublishNameMapper.outputs:jointNames", "token[]"),
                     ("JointNameMapper.inputs:jointNames", "token[]"),
                     ("JointNameMapper.outputs:jointNames", "token[]"),
+                    ("JointNameMapper.inputs:positionCommand", "double[]"),
+                    ("JointNameMapper.inputs:velocityCommand", "double[]"),
+                    ("JointNameMapper.inputs:effortCommand", "double[]"),
+                    ("JointNameMapper.outputs:positionCommand", "double[]"),
+                    ("JointNameMapper.outputs:velocityCommand", "double[]"),
+                    ("JointNameMapper.outputs:effortCommand", "double[]"),
                 ] + controller_attributes,
                 og.Controller.Keys.CONNECT: [
                     ("OnPhysicsStep.outputs:step", "ReadJointState.inputs:execIn"),
+                    ("OnPhysicsStep.outputs:step", "PublishClock.inputs:execIn"),
+                    (
+                        "ReadSimTime.outputs:simulationTime",
+                        "PublishClock.inputs:timeStamp",
+                    ),
+                    ("Context.outputs:context", "PublishClock.inputs:context"),
                     ("ReadJointState.outputs:execOut", "PublishNameMapper.inputs:execIn"),
                     ("ReadJointState.outputs:jointNames", "PublishNameMapper.inputs:jointNames"),
                     ("PublishNameMapper.outputs:execOut", "PublishJointState.inputs:execIn"),
@@ -1092,6 +1182,18 @@ def compute(db):
                     ("ReadSimTime.outputs:simulationTime", "PublishJointState.inputs:timeStamp"),
                     ("SubscribeJointState.outputs:execOut", "JointNameMapper.inputs:execIn"),
                     ("SubscribeJointState.outputs:jointNames", "JointNameMapper.inputs:jointNames"),
+                    (
+                        "SubscribeJointState.outputs:positionCommand",
+                        "JointNameMapper.inputs:positionCommand",
+                    ),
+                    (
+                        "SubscribeJointState.outputs:velocityCommand",
+                        "JointNameMapper.inputs:velocityCommand",
+                    ),
+                    (
+                        "SubscribeJointState.outputs:effortCommand",
+                        "JointNameMapper.inputs:effortCommand",
+                    ),
                 ] + controller_connections,
                 og.Controller.Keys.SET_VALUES: [
                     ("ReadJointState.inputs:prim", [usdrt.Sdf.Path(articulation_root_path)]),
@@ -1113,37 +1215,14 @@ def compute(db):
     service_gains = (
         mit_gains
         if control_mode == "mit"
-        else _prepare_pd_joint_gains(robot_root_path)
+        else initial_gains
     )
     return JointGainService(control_mode, robot_root_path, service_gains)
 
 
-def create_clock_graph(graph_path: str) -> None:
-    """Publish ROS simulation time once for every physics step."""
-    import omni.graph.core as og
-
-    og.Controller.edit(
-        {
-            "graph_path": graph_path,
-            "pipeline_stage": og.GraphPipelineStage.GRAPH_PIPELINE_STAGE_ONDEMAND,
-        },
-        {
-            og.Controller.Keys.CREATE_NODES: [
-                ("OnPhysicsStep", "isaacsim.core.nodes.OnPhysicsStep"),
-                ("ReadSimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
-                ("Context", "isaacsim.ros2.bridge.ROS2Context"),
-                ("PublishClock", "isaacsim.ros2.bridge.ROS2PublishClock"),
-            ],
-            og.Controller.Keys.CONNECT: [
-                ("OnPhysicsStep.outputs:step", "PublishClock.inputs:execIn"),
-                ("ReadSimTime.outputs:simulationTime", "PublishClock.inputs:timeStamp"),
-                ("Context.outputs:context", "PublishClock.inputs:context"),
-            ],
-        },
-    )
-
-
-def build_ros2_interface(control_mode: str = "pd") -> JointGainService | None:
+def build_ros2_interface(
+    control_mode: str = "pd", fixed_joint_names: tuple[str, ...] = ()
+) -> JointGainService | None:
     from env.config import (
         DUAL_ARM,
         DUAL_ARM_GEOMETRY,
@@ -1156,8 +1235,9 @@ def build_ros2_interface(control_mode: str = "pd") -> JointGainService | None:
     create_camera_graph("/ROS_Camera_LeftHandeye", f"{LEFT_HANDEYE}/RGBDCameraLeft", "/left_handeye")
     create_camera_graph("/ROS_Camera_RightHandeye", f"{RIGHT_HANDEYE}/RGBDCameraRight", "/right_handeye")
 
-    create_clock_graph("/ROS_Clock")
-    return create_ros_action_graph(DUAL_ARM_GEOMETRY, control_mode, DUAL_ARM)
+    return create_ros_action_graph(
+        DUAL_ARM_GEOMETRY, control_mode, DUAL_ARM, fixed_joint_names
+    )
 
     # _create_control_graph(
     #     "/ROS_Control_LeftFranka",

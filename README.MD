@@ -85,15 +85,35 @@ To command effort directly while Isaac Sim compensates gravity, use:
 ```
 
 In `direct_force_g_compensation` mode, publish matching `name` and `effort`
-arrays. Position and velocity are ignored. On every physics step Isaac computes
-the gravity-compensation effort and applies
+arrays. Position and velocity are ignored for non-gripper joints. On every
+physics step Isaac computes the gravity-compensation effort and applies
 `effort_final = clip(effort_ROS, -limit, limit) + effort_gravity`. Only the
 incoming ROS effort is clamped to the joint's configured force limit; gravity
-compensation is added after clipping. Native PD gains are disabled, and
-`/set_isaac_joint_gains` is not created in this mode. Before the first valid
-`name` and `effort` command, the native PD controller remains active to hold the
-robot's initial pose. The first valid effort command switches the articulation
-permanently to direct-force control for that simulation run.
+compensation is added after clipping. Native PD gains are disabled only for
+non-fixed, non-gripper joints, and `/set_isaac_joint_gains` is not created in
+this mode. Before the first valid `name` and `effort` command, the native PD
+controller remains active to hold the robot's initial pose. The first valid
+effort command switches the movable arm joints permanently to direct-force
+control for that simulation run.
+
+The left and right gripper finger joints always remain under their native PD
+drives, including in MIT and direct-force modes. Include their desired positions
+and velocities in `/isaac_joint_commands`; any finger effort value is ignored.
+
+### Hold selected joints fixed
+
+Use `--fixed-joints` followed by one or more canonical joint names. Fixed joints
+are removed from incoming ROS commands and retain their native PD drive at the
+startup target in every control mode. For example:
+
+```bash
+~/isaacsim/python.sh scripts/run_simulation_sync.py \
+  --control-mode direct_force_g_compensation \
+  --fixed-joints base_slider_joint left_fr3_joint7 right_fr3_joint7
+```
+
+The same option is supported by `run_simulation_obj.py`. Set the default list in
+`env/config.py` with `FIXED_JOINTS` if the same joints should always be held.
 
 For example, send zero additional torque to one joint so it receives gravity
 compensation only:
@@ -108,7 +128,8 @@ ros2 topic pub --rate 200 /isaac_joint_commands sensor_msgs/msg/JointState "{
 Joint commands are consumed from `/isaac_joint_commands`, and measured joint
 states are published on `/isaac_joint_states`. Both graph paths execute on every
 physics step (200 Hz by default), independently of the viewport render rate.
-The ROS `/clock` publisher uses the same physics-step trigger and rate.
+The ROS `/clock` publisher, joint-state publisher, and joint-command subscriber
+share one `OnPhysicsStep` trigger, so each executes exactly once per PhysX step.
 
 ### Change joint gains while running
 
@@ -175,6 +196,9 @@ smaller motion.
 
 ## YCB objects
 
+Follow instruction of `env/ycb-tools/README.md` to download and generate mesh models 
+for YCB objects.
+
 Generate URDF files for every downloaded YCB model:
 
 ```bash
@@ -239,7 +263,7 @@ Source ``source /opt/ros/humble/setup.bash`` in all terminal
 - Terminal 1
 ```
 ros2 run robot_state_publisher robot_state_publisher \
-  /home/hier-tony/Projects/dual_manipulation_isaac_sim/env/urdf/prismatic_fr3_duo.urdf
+  env/urdf/prismatic_fr3_duo.urdf
 ```
 
 - Terminal 2

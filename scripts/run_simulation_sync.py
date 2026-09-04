@@ -17,7 +17,7 @@ from scripts.simulation_utils import (
 
 def main() -> int:
     bootstrap_repo_path(__file__)
-    from env.config import JOINT_CONTROL_MODES
+    from env.config import FIXED_JOINTS, JOINT_CONTROL_MODES
 
     parser = argparse.ArgumentParser(
         description="Run the Isaac Sim scene with ROS 2 bridge graphs."
@@ -36,6 +36,13 @@ def main() -> int:
             "Joint controller: native PD (default), MIT PD plus feed-forward "
             "torque, or direct force plus gravity compensation."
         ),
+    )
+    parser.add_argument(
+        "--fixed-joints",
+        nargs="*",
+        default=list(FIXED_JOINTS),
+        metavar="JOINT",
+        help="Joint names to hold at their startup positions",
     )
     args, kit_args = parser.parse_known_args()
 
@@ -75,8 +82,13 @@ def main() -> int:
         )
 
         # Build a command graph matching the selected motor-control semantics.
-        joint_gain_service = build_ros2_interface(control_mode=args.control_mode)
+        joint_gain_service = build_ros2_interface(
+            control_mode=args.control_mode,
+            fixed_joint_names=tuple(args.fixed_joints),
+        )
         print(f"[run_simulation_sync] Joint control mode: {args.control_mode}")
+        if args.fixed_joints:
+            print(f"[run_simulation_sync] Fixed joints: {args.fixed_joints}")
         # joint_state_splitter = JointStateSplitter()
 
         for _ in range(10):

@@ -94,7 +94,7 @@ def import_ycb_urdf(urdf_path: Path, asset_root: Path, collision_type: str) -> P
         usd_path=str(output_dir.resolve()),
         merge_fixed_joints=False,
         merge_mesh=False,
-        collision_from_visuals=False,
+        collision_from_visuals=True,
         collision_type=collision_type,
         allow_self_collision=False,
         fix_base=False,
@@ -247,7 +247,7 @@ def _choose_models(rng: random.Random, models: list[Path], number: int) -> list[
 
 def main() -> int:
     bootstrap_repo_path(__file__)
-    from env.config import JOINT_CONTROL_MODES
+    from env.config import FIXED_JOINTS, JOINT_CONTROL_MODES
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--number", type=int, default=5, help="Number of objects")
@@ -293,7 +293,7 @@ def main() -> int:
     parser.add_argument(
         "--collision-type",
         choices=("Convex Hull", "Convex Decomposition", "Bounding Sphere", "Bounding Cube"),
-        default="Convex Hull",
+        default="Convex Decomposition",
     )
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--fps", type=float, default=60.0)
@@ -314,6 +314,13 @@ def main() -> int:
             "Joint controller used when ROS is enabled: native PD, MIT, or "
             "direct force plus gravity compensation"
         ),
+    )
+    parser.add_argument(
+        "--fixed-joints",
+        nargs="*",
+        default=list(FIXED_JOINTS),
+        metavar="JOINT",
+        help="Joint names to hold at their startup positions",
     )
     args, kit_args = parser.parse_known_args()
     if args.number < 0:
@@ -420,8 +427,13 @@ def main() -> int:
             except ModuleNotFoundError:
                 from simulation_utils import build_ros2_interface
             # Use the same selectable motor semantics as run_simulation_sync.py.
-            joint_gain_service = build_ros2_interface(control_mode=args.control_mode)
+            joint_gain_service = build_ros2_interface(
+                control_mode=args.control_mode,
+                fixed_joint_names=tuple(args.fixed_joints),
+            )
             print(f"[run_simulation_obj] Joint control mode: {args.control_mode}")
+            if args.fixed_joints:
+                print(f"[run_simulation_obj] Fixed joints: {args.fixed_joints}")
 
         # Run some initial steps
         for _ in range(10):
@@ -442,7 +454,7 @@ def main() -> int:
             world.step(render=True)
             stats_overlay.update(world.current_time)
             steps += 1
-            remaining = target_frame_time - (time.perf_counter() - frame_start)
+            # remaining = target_frame_time - (time.perf_counter() - frame_start)
             # if remaining > 0.0:
             #     time.sleep(remaining)
     finally:
