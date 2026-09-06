@@ -45,7 +45,10 @@ def _required_text(parent: ET.Element, path: str) -> str:
     return element.text.strip()
 
 
-def _mesh_paths(model_folder: Path) -> tuple[Path, Path]:
+def _mesh_paths(
+    model_folder: Path,
+    use_downsample_mesh: bool = False,
+) -> tuple[Path, Path]:
     candidates = (
         model_folder / "google_16k/textured.obj",
         model_folder / "tsdf/textured.obj",
@@ -53,8 +56,11 @@ def _mesh_paths(model_folder: Path) -> tuple[Path, Path]:
     visual = next((path for path in candidates if path.is_file()), None)
     if visual is None:
         raise FileNotFoundError(f"No textured OBJ mesh in {model_folder}")
-    collision = model_folder / "downsampled.obj"
-    return visual, collision if collision.is_file() else visual
+    if not use_downsample_mesh:
+        return visual, visual
+
+    downsampled = model_folder / "downsampled.obj"
+    return visual, downsampled if downsampled.is_file() else visual
 
 
 def _inertial_from_sdf(model_folder: Path) -> Inertial | None:
@@ -128,6 +134,7 @@ def create_ycb_urdf(
     *,
     overwrite: bool = False,
     absolute_mesh_paths: bool = True,
+    use_downsample_mesh: bool = False,
 ) -> Path:
     """Create one YCB URDF and return its path."""
     model_folder = model_folder.resolve()
@@ -137,7 +144,10 @@ def create_ycb_urdf(
     if output.is_file() and not overwrite:
         return output
 
-    visual_mesh, collision_mesh = _mesh_paths(model_folder)
+    visual_mesh, collision_mesh = _mesh_paths(
+        model_folder,
+        use_downsample_mesh=use_downsample_mesh,
+    )
     inertial = _inertial_from_sdf(model_folder) or _inertial_from_mesh(visual_mesh)
     if inertial.mass <= 0.0:
         raise ValueError(f"Non-positive mass for {model_long}: {inertial.mass}")
@@ -222,11 +232,19 @@ def main() -> int:
         default=[],
         help="Optional long names (003_cracker_box) or short names (cracker_box)",
     )
-    parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--overwrite", action="store_false")
     parser.add_argument(
         "--relative-mesh-paths",
         action="store_true",
         help="Write paths relative to each URDF instead of absolute paths",
+    )
+    parser.add_argument(
+        "--use-downsample-mesh",
+        action="store_true",
+        help=(
+            "Use downsampled.obj for collision when available; by default the "
+            "visual textured mesh is also used for collision"
+        ),
     )
     args = parser.parse_args()
 
@@ -237,6 +255,7 @@ def main() -> int:
                 folder,
                 overwrite=args.overwrite,
                 absolute_mesh_paths=not args.relative_mesh_paths,
+                use_downsample_mesh=args.use_downsample_mesh,
             )
             for folder in models
         ]

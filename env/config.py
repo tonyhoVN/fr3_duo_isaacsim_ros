@@ -25,6 +25,53 @@ TABLE_USD = (
     "Isaac/6.0/Isaac/SimReady/Industrial/Warehouse/Equipment/"
     "Heavy_Duty_Packing_Table_C01/sm_table_packing_heavyduty_c01_01.usd"
 )
+
+### Scene lighting ###
+# A low dome-light level prevents fully black surfaces. Broad sphere lights then
+# illuminate the work area from several directions without hard shadows.
+SCENE_DOME_LIGHT = {
+    "intensity": 350.0,
+    "color": (0.95, 0.97, 1.0),
+    "specular": 0.35,
+}
+SCENE_SPHERE_LIGHTS = (
+    {
+        "name": "OverheadKey",
+        "position": (0.3, 0.0, 4.5),
+        "intensity": 2.0,
+        "radius": 1.5,
+        "color": (1.0, 0.96, 0.90),
+        "specular": 0.65,
+        "cast_shadows": False,
+    },
+    {
+        "name": "LeftFill",
+        "position": (0.3, -2.5, 2.8),
+        "intensity": 1.0,
+        "radius": 1.25,
+        "color": (0.94, 0.97, 1.0),
+        "specular": 0.35,
+        "cast_shadows": False,
+    },
+    {
+        "name": "FrontFill",
+        "position": (2.2, 0.0, 2.6),
+        "intensity": 1.0,
+        "radius": 1.25,
+        "color": (1.0, 0.98, 0.94),
+        "specular": 0.35,
+        "cast_shadows": False,
+    },
+    {
+        "name": "RightFill",
+        "position": (0.8, 2.5, 2.8),
+        "intensity": 1.0,
+        "radius": 1.25,
+        "color": (0.94, 0.97, 1.0),
+        "specular": 0.35,
+        "cast_shadows": False,
+    },
+)
 FRANKA_USD = (
     "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/"
     "Isaac/6.0/Isaac/Robots/FrankaRobotics/FrankaPanda/franka.usd"

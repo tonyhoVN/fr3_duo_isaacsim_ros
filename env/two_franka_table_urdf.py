@@ -28,6 +28,7 @@ from env.config import (
     TWO_FRANKA_URDF_OUTPUT,
     WORLD,
 )
+from env.lighting import create_soft_light_rig
 # from env.generate_urdf import generate_models
 
 
@@ -306,7 +307,7 @@ def build_stage(
 ):
     """Generate, import, initialize, and export the dual-FR3 table scene."""
     import omni.usd
-    from pxr import Gf, UsdGeom, UsdLux, UsdPhysics
+    from pxr import Gf, UsdGeom, UsdPhysics
 
     # urdf_path, srdf_path = generate_models(
     #     urdf_output=PRISMATIC_FR3_DUO_URDF,
@@ -336,10 +337,7 @@ def build_stage(
     physics_scene.GetPrim().AddAppliedSchema("PhysxSceneAPI")
     physics_scene.GetPrim().AddAppliedSchema("NewtonSceneAPI")
 
-    light = UsdLux.SphereLight.Define(stage, f"{WORLD}/SphereLightRoom")
-    light.CreateIntensityAttr(50_000.0)
-    light.CreateRadiusAttr(50.0)
-    set_translate(light.GetPrim(), (0.0, 0.0, 525.0))
+    create_soft_light_rig(stage)
 
     UsdGeom.Xform.Define(stage, f"{WORLD}/Environment")
     table = add_reference(stage, f"{WORLD}/Environment/Table", TABLE_USD)

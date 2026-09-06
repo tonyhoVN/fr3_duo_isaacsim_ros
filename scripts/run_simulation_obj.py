@@ -94,7 +94,7 @@ def import_ycb_urdf(urdf_path: Path, asset_root: Path, collision_type: str) -> P
         usd_path=str(output_dir.resolve()),
         merge_fixed_joints=False,
         merge_mesh=False,
-        collision_from_visuals=True,
+        collision_from_visuals=False,
         collision_type=collision_type,
         allow_self_collision=False,
         fix_base=False,

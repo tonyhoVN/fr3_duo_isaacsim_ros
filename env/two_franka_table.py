@@ -15,6 +15,7 @@ simulation_app = SimulationApp({"headless": True})
 
 # import omni.usd
 from env.config import *
+from env.lighting import create_soft_light_rig
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics
 
 # -----------------------------------------------------------------------------
@@ -199,11 +200,7 @@ def build_stage(output_path: str = OUTPUT_USDA) -> Usd.Stage:
     scene_prim.AddAppliedSchema("PhysxSceneAPI")
     scene_prim.AddAppliedSchema("NewtonSceneAPI")
 
-    light = UsdLux.SphereLight.Define(stage, f"{WORLD}/SphereLightRoom")
-    light.CreateIntensityAttr(50_000.0)
-    light.CreateRadiusAttr(50.0)
-    light.CreateSpecularAttr(1.0)
-    set_translate(light.GetPrim(), (0.0, 0.0, 525.0))
+    create_soft_light_rig(stage)
 
     UsdGeom.Xform.Define(stage, f"{WORLD}/Environment")
     table = add_reference(stage, f"{WORLD}/Environment/Table", TABLE_USD)
